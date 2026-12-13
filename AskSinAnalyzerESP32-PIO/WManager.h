@@ -32,8 +32,17 @@ void printWifiStatus() {
   DPRINTLN(WiFi.getHostname());
 }
 
+// Restart the ESP32 if WiFi stays down this long (WiFi.reconnect() can hang forever)
+#define WIFI_OFFLINE_RESTART_MS 300000UL
+unsigned long lastWifiOkMillis = 0;
+
 void checkWifi() {
+  if (WiFi.status() == WL_CONNECTED) lastWifiOkMillis = millis();
   if (isOnline && ( WiFi.status() != WL_CONNECTED || WiFi.SSID().length() < 2)) {
+    if (millis() - lastWifiOkMillis > WIFI_OFFLINE_RESTART_MS) {
+      DPRINTLN("Wifi down for too long. Restarting.");
+      ESP.restart();
+    }
     if (millis() - lastReconnectMillis > 10000) {
       DPRINTLN("Wifi disconnected. Reconnect initiated.");
       WiFi.disconnect();
@@ -73,6 +82,7 @@ bool doWifiConnect() {
 #endif
     WiFi.setHostname(NetConfig.hostname);     // <- better here?
     WiFi.begin(_ssid.c_str(), _psk.c_str());
+    WiFi.setSleep(false);
     WiFi.setHostname(NetConfig.hostname);     // <- or here ?
     uint8_t connect_count = 0;
     DPRINT(F(" - Connecting to WiFi"));

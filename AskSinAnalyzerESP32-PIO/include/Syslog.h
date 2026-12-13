@@ -2,8 +2,8 @@
 #include <Arduino.h>
 #include <ArduinoLog.h>
 #include <WiFi.h>
-#include <WiFiUDP.h>
-#include <Time.h>
+#include <WiFiUdp.h>
+#include <time.h>
 
 #define SYSLOG_LEVEL_NONE     -1
 #define SYSLOG_LEVEL_EMERGENCY 0
