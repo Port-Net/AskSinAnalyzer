@@ -192,6 +192,74 @@ String   updateUrl             = "http://homecenter.int.port-net.de/ota/AskSinAn
 
 Syslog Logger;
 
+// Absturz-Rekorder: der Panic-Handler legt Ursache, Task und Backtrace im RTC-Speicher ab,
+// der einen Software-Neustart uebersteht. /getConfig liefert sie nach dem Neustart aus
+// (panic_*); die Adressen lassen sich mit xtensa-esp32-elf-addr2line und firmware.elf aufloesen.
+// Benoetigt im Linker: -Wl,--wrap=esp_panic_handler (platformio.ini)
+#include <esp_system.h>
+#include <esp_private/panic_internal.h>
+#include <esp_debug_helpers.h>
+#include <freertos/xtensa_context.h>
+#define PANIC_MAGIC 0x5A5A4321UL
+#define PANIC_BT_DEPTH 16
+RTC_NOINIT_ATTR uint32_t panicMagic;
+RTC_NOINIT_ATTR int32_t  panicCore;
+RTC_NOINIT_ATTR uint32_t panicAddr;
+RTC_NOINIT_ATTR char     panicReason[48];
+RTC_NOINIT_ATTR char     panicTask[16];
+RTC_NOINIT_ATTR uint32_t panicBt[PANIC_BT_DEPTH];
+bool     panicPrevValid = false;
+int32_t  panicPrevCore = -1;
+uint32_t panicPrevAddr = 0;
+char     panicPrevReason[48] = "";
+char     panicPrevTask[16] = "";
+uint32_t panicPrevBt[PANIC_BT_DEPTH] = {0};
+
+static inline uint32_t IRAM_ATTR panicPc(uint32_t pc) {
+  if (pc & 0x80000000) pc = (pc & 0x3fffffff) | 0x40000000;
+  return pc - 3;
+}
+
+extern "C" void __real_esp_panic_handler(panic_info_t *info);
+extern "C" void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t *info) {
+  panicMagic = 0;
+  panicCore = info->core;
+  panicAddr = (uint32_t)info->addr;
+  uint8_t i = 0;
+  if (info->reason) for (; i < sizeof(panicReason) - 1 && info->reason[i]; i++) panicReason[i] = info->reason[i];
+  panicReason[i] = 0;
+  panicTask[0] = 0;
+  TaskHandle_t t = xTaskGetCurrentTaskHandleForCPU(info->core);
+  if (t) {
+    const char *n = pcTaskGetTaskName(t);
+    for (i = 0; n && i < sizeof(panicTask) - 1 && n[i]; i++) panicTask[i] = n[i];
+    panicTask[i] = 0;
+  }
+  for (i = 0; i < PANIC_BT_DEPTH; i++) panicBt[i] = 0;
+  if (info->frame) {
+    const XtExcFrame *f = (const XtExcFrame *)info->frame;
+    esp_backtrace_frame_t bt = { .pc = f->pc, .sp = f->a1, .next_pc = f->a0 };
+    for (i = 0; i < PANIC_BT_DEPTH; i++) {
+      panicBt[i] = panicPc(bt.pc);
+      if (bt.next_pc == 0 || !esp_backtrace_get_next_frame(&bt)) break;
+    }
+  }
+  panicMagic = PANIC_MAGIC;
+  __real_esp_panic_handler(info);
+}
+
+void loadPanicRecord() {
+  if (panicMagic == PANIC_MAGIC && esp_reset_reason() == ESP_RST_PANIC) {
+    panicPrevValid = true;
+    panicPrevCore = panicCore;
+    panicPrevAddr = panicAddr;
+    panicReason[sizeof(panicReason) - 1] = 0; strncpy(panicPrevReason, panicReason, sizeof(panicPrevReason) - 1);
+    panicTask[sizeof(panicTask) - 1] = 0;     strncpy(panicPrevTask, panicTask, sizeof(panicPrevTask) - 1);
+    memcpy(panicPrevBt, panicBt, sizeof(panicPrevBt));
+  }
+  panicMagic = 0;
+}
+
 #include "Config.h"
 #include "NTP.h"
 #include "Helper.h"
@@ -204,6 +272,7 @@ Syslog Logger;
 
 
 void setup() {
+  loadPanicRecord();
   WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0); // disable brownout detection
   DINIT(115200, F("\nASKSINANALYZER ESP32 " VERSION_UPPER "." VERSION_LOWER " (" __DATE__ " " __TIME__ ")\n--------------------------------"));
   //ccpinMode(SD_CS, OUTPUT);

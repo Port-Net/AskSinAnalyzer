@@ -189,8 +189,6 @@ void setConfig(AsyncWebServerRequest *request) {
 
   String page = ok ? F("saveSystemConfig OK\n") : F("saveSystemConfig NOT OK\n");
 
-  AsyncWebServerResponse *response = request->beginResponse(200);
-  response->addHeader("Content-Length", String(page.length()));
   request->send(200, "text/plain", page);
 }
 
@@ -201,8 +199,6 @@ void listSD (AsyncWebServerRequest *request) {
   json += directoryContentFromSDAsJSON();
   json += "}";
   DPRINT(F("::: /listSD JSON: ")); DPRINTLN(json);
-  AsyncWebServerResponse *response = request->beginResponse(200);
-  response->addHeader("Content-Length", String(json.length()));
   request->send(200, "application/json", json);
 }
 #endif
@@ -262,14 +258,27 @@ void getConfig (AsyncWebServerRequest *request) {
   json += "\"version_upper\":" + String(VERSION_UPPER);
   json += ",";
   json += "\"version_lower\":" + String(VERSION_LOWER);
+  // Grund des letzten Neustarts; nach einem Absturz Ursache, Task und Backtrace (siehe esp_panic_handler-Wrapper)
+  json += ",\"resetreason\":" + String((int)esp_reset_reason());
+  json += ",\"uptime_s\":" + String(millis() / 1000);
+  json += ",\"freeheap\":" + String(ESP.getFreeHeap());
+  json += ",\"minfreeheap\":" + String(ESP.getMinFreeHeap());
+  json += ",\"maxallocheap\":" + String(ESP.getMaxAllocHeap());
+  if (panicPrevValid) {
+    json += ",\"panic_reason\":\"" + String(panicPrevReason) + "\"";
+    json += ",\"panic_task\":\"" + String(panicPrevTask) + "\"";
+    json += ",\"panic_core\":" + String(panicPrevCore);
+    json += ",\"panic_addr\":\"0x" + String(panicPrevAddr, HEX) + "\"";
+    json += ",\"panic_bt\":\"";
+    for (uint8_t i = 0; i < PANIC_BT_DEPTH && panicPrevBt[i]; i++) json += (i ? " 0x" : "0x") + String(panicPrevBt[i], HEX);
+    json += "\"";
+  }
   #ifdef USE_SD
   json += ",";
   json += directoryContentFromSDAsJSON();
   #endif
   json += "}";
   DPRINT(F("::: /getConfig JSON: ")); DPRINTLN(json);
-  AsyncWebServerResponse *response = request->beginResponse(200);
-  response->addHeader("Content-Length", String(json.length()));
   request->send(200, "application/json", json);
 }
 
@@ -496,8 +505,6 @@ void indexHtml(AsyncWebServerRequest * request) {
 
   DPRINT(F("Serving indexHtml using branch \"")); DPRINT(branch); DPRINTLN(F("\""));
 
-  AsyncWebServerResponse *response = request->beginResponse(200);
-  response->addHeader("Content-Length", String(page.length()));
   request->send(200, "text/html", page);
 }
 
@@ -544,8 +551,6 @@ void httpUpdate(AsyncWebServerRequest * request) {
   if (request->hasParam("url")) url = request->getParam("url")->value();
 
   String page = "Processing update from " + url + "\nPlease be patient - ESP32 will reboot automatically";
-  AsyncWebServerResponse *response = request->beginResponse(200);
-  response->addHeader("Content-Length", String(page.length()));
   request->send(200, "text/plain", page);
 
   if (url.length() > 10) {
@@ -556,8 +561,6 @@ void httpUpdate(AsyncWebServerRequest * request) {
 
 void formatSPIFFS(AsyncWebServerRequest * request) {
   String text = F("Formatting SPIFFS. WiFi will be disconnected!\n");
-  AsyncWebServerResponse *response = request->beginResponse(200);
-  response->addHeader("Content-Length", String(text.length()));
   formatfs = true;
   request->send(200, "text/plain", text);
 }
