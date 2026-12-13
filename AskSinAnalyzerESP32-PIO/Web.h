@@ -322,7 +322,7 @@ void getDcLog(AsyncWebServerRequest * request) {
   }
   response->print("[");
   bool firstline = true;
-  for (uint8_t l = 0; l < _min(DcTable.count(), MAX_DC_ENTRIES); l++) {
+  for (int l = 0; l < _min(DcTable.count(), MAX_DC_ENTRIES); l++) {
     if((device != 0xffffffff) && (DcTable[l].from != device)) continue;
     String json = "";
     if (firstline) {
@@ -348,7 +348,7 @@ void getDc(AsyncWebServerRequest * request) {
   }
   response->print("[");
   int dcct = 0;
-  for (uint8_t l = 0; l < _min(DcTable.count(), MAX_DC_ENTRIES); l++) {
+  for (int l = 0; l < _min(DcTable.count(), MAX_DC_ENTRIES); l++) {
     if((device != 0xffffffff) && (DcTable[l].from != device)) continue;
     dcct += DcTable[l].len;
   }
