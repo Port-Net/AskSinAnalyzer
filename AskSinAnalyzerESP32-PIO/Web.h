@@ -90,13 +90,13 @@ void onWsEvent(AsyncWebSocket * server, AsyncWebSocketClient * client, AwsEventT
 void setConfig(AsyncWebServerRequest *request) {
   DPRINTLN(F("- setConfig"));
   if (request->hasParam("ccuip", true)) {
-    AsyncWebParameter* p = request->getParam("ccuip", true);
-    p->value().toCharArray(HomeMaticConfig.ccuIP, IPSIZE, 0);
+    const AsyncWebParameter* p = request->getParam("ccuip", true);
+    p->value().toCharArray(HomeMaticConfig.ccuIP, CCUSIZE, 0);
     DPRINT(F("  - ccuip: ")); DPRINTLN(HomeMaticConfig.ccuIP);
   }
 
   if (request->hasParam("backend", true)) {
-    AsyncWebParameter* p = request->getParam("backend", true);
+    const AsyncWebParameter* p = request->getParam("backend", true);
 
     uint8_t val = atoi(p->value().c_str());
     if (val == BT_CCU || val ==  BT_OTHER) {
@@ -108,7 +108,7 @@ void setConfig(AsyncWebServerRequest *request) {
   }
  
   if (request->hasParam("ccuhttps", true)) {
-    AsyncWebParameter* p = request->getParam("ccuhttps", true);
+    const AsyncWebParameter* p = request->getParam("ccuhttps", true);
     uint8_t val = atoi(p->value().c_str());
     if (val == 0 || val == 1) 
       HomeMaticConfig.CCUuseHTTPS = val;
@@ -119,43 +119,43 @@ void setConfig(AsyncWebServerRequest *request) {
   }
 
   if (request->hasParam("backendurl", true)) {
-    AsyncWebParameter* p = request->getParam("backendurl", true);
+    const AsyncWebParameter* p = request->getParam("backendurl", true);
     p->value().toCharArray(HomeMaticConfig.backendUrl, VARIABLESIZE, 0);
     DPRINT(F("  - backend url: ")); DPRINTLN(HomeMaticConfig.backendUrl);
   }
 
   if (request->hasParam("ntp", true)) {
-    AsyncWebParameter* p = request->getParam("ntp", true);
+    const AsyncWebParameter* p = request->getParam("ntp", true);
     p->value().toCharArray(NetConfig.ntp, VARIABLESIZE, 0);
     DPRINT(F("  - ntp: ")); DPRINTLN(NetConfig.ntp);
   }
 
   if (request->hasParam("hostname", true)) {
-    AsyncWebParameter* p = request->getParam("hostname", true);
-    p->value().toCharArray(NetConfig.hostname, VARIABLESIZE, 0);
+    const AsyncWebParameter* p = request->getParam("hostname", true);
+    if (p->value().length() > 0) p->value().toCharArray(NetConfig.hostname, 32, 0); // max. 31 chars
     DPRINT(F("  - hostname: ")); DPRINTLN(NetConfig.hostname);
   }
 
   if (request->hasParam("ip", true)) {
-    AsyncWebParameter* p = request->getParam("ip", true);
+    const AsyncWebParameter* p = request->getParam("ip", true);
     p->value().toCharArray(NetConfig.ip, IPSIZE, 0);
     DPRINT(F("  - ip: ")); DPRINTLN(NetConfig.ip);
   }
 
   if (request->hasParam("netmask", true)) {
-    AsyncWebParameter* p = request->getParam("netmask", true);
+    const AsyncWebParameter* p = request->getParam("netmask", true);
     p->value().toCharArray(NetConfig.netmask, IPSIZE, 0);
     DPRINT(F("  - netmask: ")); DPRINTLN(NetConfig.netmask);
   }
 
   if (request->hasParam("gw", true)) {
-    AsyncWebParameter* p = request->getParam("gw", true);
+    const AsyncWebParameter* p = request->getParam("gw", true);
     p->value().toCharArray(NetConfig.gw, IPSIZE, 0);
     DPRINT(F("  - gw: ")); DPRINTLN(NetConfig.gw);
   }
 
   if (request->hasParam("rssi_hbw", true)) {
-    AsyncWebParameter* p = request->getParam("rssi_hbw", true);
+    const AsyncWebParameter* p = request->getParam("rssi_hbw", true);
     uint8_t val = atoi(p->value().c_str());
     if (val > 0 && val <  64) {
       RSSIConfig.histogramBarWidth = val;
@@ -167,7 +167,7 @@ void setConfig(AsyncWebServerRequest *request) {
 
   if (request->hasParam("rssi_alarmthreshold", true)) {
     if (HomeMaticConfig.backendType == BT_CCU) {
-      AsyncWebParameter* p = request->getParam("rssi_alarmthreshold", true);
+      const AsyncWebParameter* p = request->getParam("rssi_alarmthreshold", true);
       int8_t val = atoi(p->value().c_str());
       RSSIConfig.alarmThreshold = val;
       DPRINT(F("  - rssi_altrshld: ")); DPRINTLN(RSSIConfig.alarmThreshold);
@@ -176,7 +176,7 @@ void setConfig(AsyncWebServerRequest *request) {
 
   if (request->hasParam("rssi_alarmcount", true)) {
     if (HomeMaticConfig.backendType == BT_CCU) {
-      AsyncWebParameter* p = request->getParam("rssi_alarmcount", true);
+      const AsyncWebParameter* p = request->getParam("rssi_alarmcount", true);
       uint8_t val = atoi(p->value().c_str());
       RSSIConfig.alarmCount = val;
       DPRINT(F("  - rssi_alcnt: ")); DPRINTLN(RSSIConfig.alarmCount);
@@ -258,7 +258,7 @@ void getConfig (AsyncWebServerRequest *request) {
   json += "\"version_upper\":" + String(VERSION_UPPER);
   json += ",";
   json += "\"version_lower\":" + String(VERSION_LOWER);
-  // Grund des letzten Neustarts; nach einem Absturz Ursache, Task und Backtrace (siehe esp_panic_handler-Wrapper)
+  // Grund des letzten Neustarts; nach einem Absturz Ursache, Task und Backtrace (siehe recordPanic)
   json += ",\"resetreason\":" + String((int)esp_reset_reason());
   json += ",\"uptime_s\":" + String(millis() / 1000);
   json += ",\"freeheap\":" + String(ESP.getFreeHeap());
@@ -316,8 +316,8 @@ void getDcLog(AsyncWebServerRequest * request) {
   AsyncResponseStream *response = request->beginResponseStream("application/json");
   uint32_t device = 0xffffffff;
   if (request->hasParam("device")) {
-    //AsyncWebParameter* p = request->getParam("device", true);
-    AsyncWebParameter* p = request->getParam("device");
+    //const AsyncWebParameter* p = request->getParam("device", true);
+    const AsyncWebParameter* p = request->getParam("device");
     device = hexToDec(p->value());
   }
   response->print("[");
@@ -342,8 +342,8 @@ void getDc(AsyncWebServerRequest * request) {
   AsyncResponseStream *response = request->beginResponseStream("application/json");
   uint32_t device = 0xffffffff;
   if (request->hasParam("device")) {
-    //AsyncWebParameter* p = request->getParam("device", true);
-    AsyncWebParameter* p = request->getParam("device");
+    //const AsyncWebParameter* p = request->getParam("device", true);
+    const AsyncWebParameter* p = request->getParam("device");
     device = hexToDec(p->value());
   }
   response->print("[");
@@ -363,7 +363,7 @@ void getDcDevices(AsyncWebServerRequest * request) {
   response->print("[");
   bool first_line = true;
   if (request->hasParam("device")) {
-    AsyncWebParameter* p = request->getParam("device");
+    const AsyncWebParameter* p = request->getParam("device");
     uint32_t dev = hexToDec(p->value());
     std::map<uint32_t,uint32_t> dcct;
     std::map<uint32_t,uint32_t> pkt;
@@ -522,12 +522,15 @@ void checkUpdate(String url) {
     DPRINTLN(F("Check for Updates..."));
 
     digitalWrite(AP_MODE_LED_PIN, HIGH);
-    ESPhttpUpdate.rebootOnUpdate(false);
-    t_httpUpdate_return ret = ESPhttpUpdate.update(url);
+    httpUpdate.rebootOnUpdate(false);
+    WiFiClient client;
+    WiFiClientSecure secureClient;
+    secureClient.setInsecure();
+    t_httpUpdate_return ret = httpUpdate.update(url.startsWith("https:") ? (NetworkClient&)secureClient : client, url);
 
     switch (ret) {
       case HTTP_UPDATE_FAILED:
-        DPRINT(F("HTTP_UPDATE_FAILED Error")); DDEC(ESPhttpUpdate.getLastError()); DPRINT(F(":")); DPRINTLN(ESPhttpUpdate.getLastErrorString());
+        DPRINT(F("HTTP_UPDATE_FAILED Error")); DDEC(httpUpdate.getLastError()); DPRINT(F(":")); DPRINTLN(httpUpdate.getLastErrorString());
         DPRINTLN(F(""));
         break;
 
@@ -546,7 +549,7 @@ void checkUpdate(String url) {
   }
 }
 
-void httpUpdate(AsyncWebServerRequest * request) {
+void handleHttpUpdate(AsyncWebServerRequest * request) {
   String url = "";
   if (request->hasParam("url")) url = request->getParam("url")->value();
 
@@ -619,13 +622,13 @@ void initWebServer() {
   });
 
   webServer.on("/httpupdate", HTTP_GET, [](AsyncWebServerRequest * request) {
-    httpUpdate(request);
+    handleHttpUpdate(request);
   });
 
   webServer.on("/deletecsv", HTTP_POST, [](AsyncWebServerRequest * request) {
     bool backup = false;
     if (request->hasParam("backup")) {
-      AsyncWebParameter* p = request->getParam("backup");
+      const AsyncWebParameter* p = request->getParam("backup");
       backup = (p->value() == "1");
     }
     deleteCSV(CSV_FILENAME().c_str(), backup);

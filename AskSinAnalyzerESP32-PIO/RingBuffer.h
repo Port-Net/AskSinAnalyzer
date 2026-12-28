@@ -8,7 +8,7 @@
 
 template<class TYPE,int SIZE>
 class RingStack {
-  TYPE  _buffer[SIZE];
+  TYPE* _buffer = new TYPE[SIZE]; // on the heap: too big for the static RAM of core 4
   TYPE* _current;
   int   _count;
 

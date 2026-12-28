@@ -1,0 +1,9 @@
+# The core 4 firmware does not fit into the 1.25 MB of the default table. nvs stays where it is, so the settings survive.
+# A changed table can only be flashed over USB (env:usb). The SPIFFS (session log) is formatted again.
+# Name,   Type, SubType, Offset,   Size
+nvs,      data, nvs,     0x9000,   0x5000
+otadata,  data, ota,     0xe000,   0x2000
+app0,     app,  ota_0,   0x10000,  0x1A0000
+app1,     app,  ota_1,   0x1B0000, 0x1A0000
+spiffs,   data, spiffs,  0x350000, 0xA0000
+coredump, data, coredump,0x3F0000, 0x10000
