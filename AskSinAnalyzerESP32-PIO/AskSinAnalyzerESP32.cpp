@@ -45,6 +45,9 @@ const String CCU_SV_ALARM   = "AskSinAnalyzerAlarm";  //name of the used system 
 #define HAS_DISPLAY 0
 #endif
 #include "RingBuffer.h"
+#include <esp_heap_caps.h>
+#include <esp_memory_utils.h>
+#include <memory>
 
 #define VERSION_UPPER "3"
 #define VERSION_LOWER "8"
@@ -153,7 +156,50 @@ struct _DcTable {
   uint32_t to                         = 0;
   uint8_t  len                        = 0;
 };
-RingStack<_DcTable,MAX_DC_ENTRIES> DcTable;
+
+// Same as RingStack, but in the part of the IRAM that the program does not use. That memory can only be accessed in whole
+// 32 bit words, so it is lost for everything else, and the normal RAM is scarce with core 4. An entry is packed into
+// three words; volatile keeps the compiler from reading single bytes. Falls back to normal RAM.
+class DcRing {
+  volatile uint32_t* _words = nullptr;
+  int      _newest = 0;
+  int      _count  = 0;
+  uint32_t _total  = 0;
+
+public:
+  bool begin () {
+    if (!_words) _words = (volatile uint32_t*)heap_caps_malloc(MAX_DC_ENTRIES * 3 * sizeof(uint32_t), MALLOC_CAP_32BIT);
+    return _words != nullptr;
+  }
+  bool inIram () const { return esp_ptr_in_iram((const void*)_words); }
+  int count () const { return _count; }
+  uint32_t total () const { return _total; }
+
+  void add (const _DcTable& entry) {
+    int newest = (_newest + MAX_DC_ENTRIES - 1) % MAX_DC_ENTRIES;
+    volatile uint32_t* w = _words + newest * 3;
+    w[0] = entry.time;
+    w[1] = (entry.from << 8) | entry.len;
+    w[2] = entry.to;
+    _newest = newest;
+    if (_count < MAX_DC_ENTRIES) _count++;
+    _total++;
+  }
+  void pop () { if (_count) _count--; }
+
+  // 0 = newest
+  _DcTable operator [] (int index) const {
+    _DcTable entry;
+    if (index < 0 || index >= _count) return entry;
+    volatile uint32_t* w = _words + ((_newest + index) % MAX_DC_ENTRIES) * 3;
+    uint32_t fromLen = w[1];
+    entry.time = w[0];
+    entry.from = fromLen >> 8;
+    entry.len  = fromLen & 0xff;
+    entry.to   = w[2];
+    return entry;
+  }
+} DcTable;
 
 uint16_t   logLengthDisplay           = 0;
 
@@ -307,6 +353,7 @@ void setup() {
   loadPanicRecord();
   WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0); // disable brownout detection
   DINIT(115200, F("\nASKSINANALYZER ESP32 " VERSION_UPPER "." VERSION_LOWER " (" __DATE__ " " __TIME__ ")\n--------------------------------"));
+  DPRINT(F("- DcTable is in ")); DPRINTLN(DcTable.inIram() ? "IRAM" : "DRAM");
   if (!tablesOk) {
     DPRINTLN(F("Not enough memory for the log tables. Restarting."));
     delay(5000);

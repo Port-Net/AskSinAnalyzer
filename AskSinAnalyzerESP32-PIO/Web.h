@@ -261,9 +261,10 @@ void getConfig (AsyncWebServerRequest *request) {
   // Grund des letzten Neustarts; nach einem Absturz Ursache, Task und Backtrace (siehe recordPanic)
   json += ",\"resetreason\":" + String((int)esp_reset_reason());
   json += ",\"uptime_s\":" + String(millis() / 1000);
-  json += ",\"freeheap\":" + String(ESP.getFreeHeap());
-  json += ",\"minfreeheap\":" + String(ESP.getMinFreeHeap());
-  json += ",\"maxallocheap\":" + String(ESP.getMaxAllocHeap());
+  // only memory usable for data: the ESP.get...Heap() functions also count free IRAM
+  json += ",\"freeheap\":" + String(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  json += ",\"minfreeheap\":" + String(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  json += ",\"maxallocheap\":" + String(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
   if (panicPrevValid) {
     json += ",\"panic_reason\":\"" + String(panicPrevReason) + "\"";
     json += ",\"panic_task\":\"" + String(panicPrevTask) + "\"";
@@ -284,64 +285,84 @@ void getConfig (AsyncWebServerRequest *request) {
 
 void getAskSinAnalyzerDevListJSON (AsyncWebServerRequest *request) {
   DPRINTLN(F("::: Web.h /getAskSinAnalyzerDevListJSON"));
-  String js = fetchAskSinAnalyzerDevList();
-  if (js != "null") {
+  auto js = std::make_shared<String>(fetchAskSinAnalyzerDevList());
+  if (js->length() > 0 && *js != "null" && *js != "ERROR") {
     String charset = (HomeMaticConfig.backendType == BT_CCU) ? "iso-8859-1" : "utf-8";
-    AsyncResponseStream *response = request->beginResponseStream("application/json;charset=" + charset);
-    createJSONDevList(js);  //refresh local DevList
-    response->print(js);    //send DevList to Web
-    request->send(response);
+    createJSONDevList(*js);  //refresh local DevList
+    //send DevList to Web without another copy
+    request->send(request->beginResponse("application/json;charset=" + charset, js->length(), [js](uint8_t *buffer, size_t maxLen, size_t index) -> size_t {
+      size_t n = std::min(maxLen, js->length() - index);
+      memcpy(buffer, js->c_str() + index, n);
+      return n;
+    }));
   } else {
-    DPRINTLN(F("-> E: js == null"));
+    DPRINTLN(F("-> E: no DevList"));
     request->send(422, "text/plain", "Fehler beim Abruf der SV");
   }
 }
 
-void getRSSILog(AsyncWebServerRequest * request) {
-  AsyncResponseStream *response = request->beginResponseStream("application/json");
-  response->print("[");
-
-  for (uint8_t l = 0; l < _min(RSSILogTable.count(), MAX_RSSILOG_ENTRIES); l++) {
-    String json = "";
-    if (l > 0) json += ",";
-    json += createJSONFromRSSILogTableEntry(RSSILogTable[l]);
-    response->print(json);
-  }
-
-  response->print("]");
-  request->send(response);
+// Sends open + entries + close in pieces. As a whole these answers do not fit into the RAM reliably.
+// nextEntry fills in the next entry and returns false if there is none left.
+void sendList(AsyncWebServerRequest * request, const char *contentType, const char *open, const char *separator, const char *close,
+              std::function<bool(String &entry)> nextEntry) {
+  String pending = open;
+  size_t sent = 0; // bytes of pending
+  bool first = true;
+  bool finished = false;
+  request->send(request->beginChunkedResponse(contentType, [=](uint8_t *buffer, size_t maxLen, size_t) mutable -> size_t {
+    size_t len = 0;
+    while (len < maxLen) {
+      if (sent == pending.length()) {
+        if (finished) break;
+        sent = 0;
+        String entry;
+        if (nextEntry(entry)) {
+          pending = first ? "" : separator;
+          pending += entry;
+          first = false;
+        } else {
+          pending = close;
+          finished = true;
+        }
+        continue;
+      }
+      size_t n = std::min(maxLen - len, pending.length() - sent);
+      memcpy(buffer + len, pending.c_str() + sent, n);
+      len += n;
+      sent += n;
+    }
+    return len;
+  }));
 }
 
-// Sent in pieces: with a full DcTable the JSON is more than 200 KB and does not fit into the RAM.
+// Walks through a table from the newest to the oldest entry, also if entries are added meanwhile.
+template <class TABLE, class ACCEPT, class FORMAT>
+std::function<bool(String &)> tableEntries(TABLE &table, ACCEPT accept, FORMAT format) {
+  uint32_t start = table.total();
+  int next = 0;
+  return [=, &table](String &out) mutable -> bool {
+    while (true) {
+      int index = next + (int)(table.total() - start);
+      if (index >= table.count()) return false;
+      next++;
+      auto entry = table[index];
+      if (!accept(entry)) continue;
+      out = format(entry);
+      return true;
+    }
+  };
+}
+
+void getRSSILog(AsyncWebServerRequest * request) {
+  sendList(request, "application/json", "[", ",", "]",
+    tableEntries(RSSILogTable, [](const _RSSILogTable &) { return true; }, createJSONFromRSSILogTableEntry));
+}
+
 void getDcLog(AsyncWebServerRequest * request) {
   uint32_t device = 0xffffffff;
   if (request->hasParam("device")) device = hexToDec(request->getParam("device")->value());
-
-  int next = -1; // -1: opening bracket, then index in DcTable, INT_MAX: finished
-  bool firstline = true;
-  request->send(request->beginChunkedResponse("application/json", [device, next, firstline](uint8_t *buffer, size_t maxLen, size_t) mutable -> size_t {
-    if (next == INT_MAX) return 0;
-    size_t len = 0;
-    if (next < 0) {
-      if (maxLen < 1) return RESPONSE_TRY_AGAIN;
-      buffer[len++] = '[';
-      next = 0;
-    }
-    for (; next < DcTable.count(); next++) {
-      _DcTable entry = DcTable[next];
-      if (device != 0xffffffff && entry.from != device) continue;
-      String json = firstline ? "" : ",";
-      json += createJSONFromDcTableEntry(entry);
-      if (json.length() > maxLen - len) return len ? len : RESPONSE_TRY_AGAIN;
-      memcpy(buffer + len, json.c_str(), json.length());
-      len += json.length();
-      firstline = false;
-    }
-    if (len == maxLen) return len;
-    buffer[len++] = ']';
-    next = INT_MAX;
-    return len;
-  }));
+  sendList(request, "application/json", "[", ",", "]",
+    tableEntries(DcTable, [device](const _DcTable &e) { return device == 0xffffffff || e.from == device; }, createJSONFromDcTableEntry));
 }
 
 void getDc(AsyncWebServerRequest * request) {
@@ -440,6 +461,8 @@ void getLogByLogNumber (AsyncWebServerRequest * request) {
   int32_t lognum = 0;
   if (request->hasParam("lognum")) lognum = request->getParam("lognum")->value().toInt();
 
+  auto newer = [lognum](const _LogTable &e) { return (int32_t)e.lognumber > lognum; };
+
   if (formatIsCSV) {
     if (lognum == -1) {
       AsyncWebServerResponse *response;
@@ -474,29 +497,11 @@ void getLogByLogNumber (AsyncWebServerRequest * request) {
       request->send(response);
 
     } else {
-      AsyncResponseStream *response = request->beginResponseStream("text/comma-separated-values");
-      for (uint16_t l = 0; l < LogTable.count(); l++) {
-        if ((int32_t)LogTable[l].lognumber > lognum && l < MAX_LOG_ENTRIES) {
-          response->println(createCSVFromLogTableEntry(LogTable[l], false));
-        }
-        if (l == MAX_LOG_ENTRIES) break;
-      }
-      request->send(response);
+      sendList(request, "text/comma-separated-values", "", "", "",
+        tableEntries(LogTable, newer, [](const _LogTable &e) { return createCSVFromLogTableEntry(e, false) + "\r\n"; }));
     }
   } else {
-    AsyncResponseStream *response = request->beginResponseStream("application/json");
-    response->print("[");
-    for (uint16_t l = 0; l < LogTable.count(); l++) {
-      if ((int32_t)LogTable[l].lognumber > lognum && l < MAX_LOG_ENTRIES) {
-        String json = "";
-        if (l > 0) json += ",";
-        json += createJSONFromLogTableEntry(LogTable[l]);
-        response->print(json);
-      }
-      if (l == MAX_LOG_ENTRIES) break;
-    }
-    response->print("]");
-    request->send(response);
+    sendList(request, "application/json", "[", ",", "]", tableEntries(LogTable, newer, createJSONFromLogTableEntry));
   }
 }
 

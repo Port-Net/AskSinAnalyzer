@@ -13,6 +13,7 @@ class RingStack {
   TYPE* _buffer = nullptr;
   TYPE* _current;
   int   _count;
+  uint32_t _total = 0;
 
   TYPE& first () {
     return _buffer[0];
@@ -41,8 +42,12 @@ public:
 
   int count () const { return _count; }
 
+  // number of entries ever added
+  uint32_t total () const { return _total; }
+
   bool shift () {
     if( _count < SIZE ) _count++;
+    _total++;
     _current--;
     if( _current < _buffer ) _current = &last();
     return _count == SIZE;
