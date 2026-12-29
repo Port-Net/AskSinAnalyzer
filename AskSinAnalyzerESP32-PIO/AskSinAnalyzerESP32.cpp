@@ -302,10 +302,16 @@ void startServices() {
 }
 
 void setup() {
+  bool tablesOk = DcTable.begin() && LogTable.begin() && RSSILogTable.begin(); // biggest first
   wifiSetup.checkBootCount(); // before everything slow: 3 quick power-ons open the setup portal
   loadPanicRecord();
   WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0); // disable brownout detection
   DINIT(115200, F("\nASKSINANALYZER ESP32 " VERSION_UPPER "." VERSION_LOWER " (" __DATE__ " " __TIME__ ")\n--------------------------------"));
+  if (!tablesOk) {
+    DPRINTLN(F("Not enough memory for the log tables. Restarting."));
+    delay(5000);
+    ESP.restart();
+  }
   //ccpinMode(SD_CS, OUTPUT);
   Serial1.setRxBufferSize(2048); // only works before begin()
   Serial1.begin(EXTSERIALBAUDRATE, SERIAL_8N1, EXTSERIALRX_PIN, EXTSERIALTX_PIN);

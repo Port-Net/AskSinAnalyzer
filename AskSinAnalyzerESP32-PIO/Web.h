@@ -312,30 +312,36 @@ void getRSSILog(AsyncWebServerRequest * request) {
   request->send(response);
 }
 
+// Sent in pieces: with a full DcTable the JSON is more than 200 KB and does not fit into the RAM.
 void getDcLog(AsyncWebServerRequest * request) {
-  AsyncResponseStream *response = request->beginResponseStream("application/json");
   uint32_t device = 0xffffffff;
-  if (request->hasParam("device")) {
-    //const AsyncWebParameter* p = request->getParam("device", true);
-    const AsyncWebParameter* p = request->getParam("device");
-    device = hexToDec(p->value());
-  }
-  response->print("[");
-  bool firstline = true;
-  for (int l = 0; l < _min(DcTable.count(), MAX_DC_ENTRIES); l++) {
-    if((device != 0xffffffff) && (DcTable[l].from != device)) continue;
-    String json = "";
-    if (firstline) {
-      firstline = false;
-    } else {
-      json += ",";
-    }
-    json += createJSONFromDcTableEntry(DcTable[l]);
-    response->print(json);
-  }
+  if (request->hasParam("device")) device = hexToDec(request->getParam("device")->value());
 
-  response->print("]");
-  request->send(response);
+  int next = -1; // -1: opening bracket, then index in DcTable, INT_MAX: finished
+  bool firstline = true;
+  request->send(request->beginChunkedResponse("application/json", [device, next, firstline](uint8_t *buffer, size_t maxLen, size_t) mutable -> size_t {
+    if (next == INT_MAX) return 0;
+    size_t len = 0;
+    if (next < 0) {
+      if (maxLen < 1) return RESPONSE_TRY_AGAIN;
+      buffer[len++] = '[';
+      next = 0;
+    }
+    for (; next < DcTable.count(); next++) {
+      _DcTable entry = DcTable[next];
+      if (device != 0xffffffff && entry.from != device) continue;
+      String json = firstline ? "" : ",";
+      json += createJSONFromDcTableEntry(entry);
+      if (json.length() > maxLen - len) return len ? len : RESPONSE_TRY_AGAIN;
+      memcpy(buffer + len, json.c_str(), json.length());
+      len += json.length();
+      firstline = false;
+    }
+    if (len == maxLen) return len;
+    buffer[len++] = ']';
+    next = INT_MAX;
+    return len;
+  }));
 }
 
 void getDc(AsyncWebServerRequest * request) {
