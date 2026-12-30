@@ -9,6 +9,7 @@
 
 #ifdef USE_DISPLAY
 #include <wifi_setup.h>
+#include <qrcode.h> // from ESP-IDF
 uint8_t LOG_BLOCK_SIZE = 1;
 
 void drawStatusCircle(uint16_t color) {
@@ -367,20 +368,58 @@ void showRSSI_GRAPHICDisplay(bool firstrun) {
   last_bar_width = bar_width;
 }
 
+// Escapes a value for the WiFi QR code
+String qrEscape(const String &in) {
+  String out;
+  for (char c : in) {
+    if (strchr("\\;,:\"", c)) out += '\\';
+    out += c;
+  }
+  return out;
+}
+
+// White square at 5,42 with the code in the middle
+void drawQrCode(esp_qrcode_handle_t code) {
+  const int16_t area = 156;
+  int size = esp_qrcode_get_size(code);
+  int16_t dot = area / (size + 4);
+  int16_t border = (area - dot * size) / 2;
+  tft.fillRect(5, 42, area, area, ILI9341_WHITE);
+  for (int y = 0; y < size; y++) {
+    for (int x = 0; x < size; x++) {
+      if (esp_qrcode_get_module(code, x, y)) tft.fillRect(5 + border + x * dot, 42 + border + y * dot, dot, dot, ILI9341_BLACK);
+    }
+  }
+}
+
 void showAPModeDisplay() {
+  String ssid = wifiSetup.config().hostname + "-Setup";
+  String password = wifiSetup.param("appw");
+
   tft.fillRect(0, 0, tft.width(), tft.height(), ILI9341_BLACK);
   u8g.setFont(u8g2_font_helvB24_tf);
   u8g.setForegroundColor(ILI9341_RED);
-  u8g.setCursor(80, 60);
+  u8g.setCursor(5, 32);
   u8g.print("AP-Modus");
   u8g.setForegroundColor(ILI9341_WHITE);
-  u8g.setFont(u8g2_font_9x15_mr);
-  u8g.setCursor(10, 110);
-  u8g.print("WLAN: "); u8g.print(NetConfig.hostname); u8g.print("-Setup");
-  u8g.setCursor(10, 140);
-  u8g.print("Passwort: "); u8g.print(wifiSetup.param("appw"));
-  u8g.setCursor(10, 170);
-  u8g.print("http://192.168.4.1");
+
+  // Scanning it joins the setup AP, then the phone opens the setup page itself. The text stays if the code fails.
+  String wifi = "WIFI:T:WPA;S:" + qrEscape(ssid) + ";P:" + qrEscape(password) + ";;";
+  esp_qrcode_config_t cfg = {};
+  cfg.display_func = drawQrCode;
+  cfg.max_qrcode_version = 10;
+  cfg.qrcode_ecc_level = ESP_QRCODE_ECC_LOW;
+  if (esp_qrcode_generate(&cfg, wifi.c_str()) != ESP_OK) DPRINTLN(F("QR code failed"));
+
+  u8g.setFont(u8g2_font_7x13_mr);
+  u8g.setCursor(172, 65);  u8g.print("QR-Code scannen,");
+  u8g.setCursor(172, 82);  u8g.print("dann oeffnet sich");
+  u8g.setCursor(172, 99);  u8g.print("die Einrichtung.");
+  u8g.setCursor(172, 133); u8g.print("Falls nicht:");
+  u8g.setCursor(172, 150); u8g.print(WifiSetupClass::portalUrl());
+
+  u8g.setCursor(5, 216);   u8g.print("WLAN:     " + ssid);
+  u8g.setCursor(5, 233);   u8g.print("Passwort: " + password);
 }
 #endif
 #endif
