@@ -147,14 +147,15 @@ void refreshDisplayLog(bool firstrun) {
 #define COLOR_LABEL        0x9CF3  // grey
 #define COLOR_CANCEL       0x5ACB  // middle grey
 #define COLOR_LINE         0x2965  // dark grey
-#define INFO_BUTTON_TOP    194
-#define INFO_BUTTON_HEIGHT  40
-#define INFO_CONFIRM_MS   5000
+// Buttons lie below each other: which side of the touch panel is left is not known for sure
+#define INFO_BUTTON_TOP    172  // "WLAN einrichten"
+#define INFO_BUTTON2_TOP   207  // "Neustart"
+#define INFO_BUTTON_HEIGHT  31
+#define INFO_LOCK_MS      1000  // tapping through the pages must not press a button
 #define AP_BUTTON_LEFT     172
 #define AP_BUTTON_TOP      158
 
-bool infoConfirm = false;             // the button was tapped once
-unsigned long infoConfirmMillis = 0;
+unsigned long infoShownMillis = 0;
 
 void drawButton(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color, const char* text) {
   tft.fillRoundRect(x, y, w, h, 8, color);
@@ -166,9 +167,9 @@ void drawButton(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color, cons
   u8g.setBackgroundColor(ILI9341_BLACK);
 }
 
-void drawInfoButton() {
-  drawButton(8, INFO_BUTTON_TOP, tft.width() - 16, INFO_BUTTON_HEIGHT, infoConfirm ? ILI9341_RED : COLOR_BUTTON,
-             infoConfirm ? "Nochmal tippen: Neustart" : "WLAN einrichten");
+void drawInfoButtons() {
+  drawButton(8, INFO_BUTTON_TOP, tft.width() - 16, INFO_BUTTON_HEIGHT, COLOR_BUTTON, "WLAN einrichten");
+  drawButton(8, INFO_BUTTON2_TOP, tft.width() - 16, INFO_BUTTON_HEIGHT, COLOR_CANCEL, "Neustart");
 }
 
 // Four bars, right end at x, bottom at y
@@ -181,13 +182,13 @@ void drawSignalBars(int16_t x, int16_t y, int rssi) {
 }
 
 void showInfoDisplay(bool firstrun) {
-  static const char* const labels[] = { "WLAN", "Signal", "IP-Adresse", "Name", "MAC", "CCU", "NTP", "Version" };
+  static const char* const labels[] = { "WLAN", "Signal", "IP-Adresse", "Name", "MAC", "CCU", "Version" };
   const uint8_t rows = sizeof(labels) / sizeof(labels[0]);
   static String shown[rows];
   static unsigned long lastMillis = 0;
 
   if (firstrun) {
-    infoConfirm = false;
+    infoShownMillis = millis();
     tft.fillScreen(ILI9341_BLACK);
     tft.fillRect(0, 0, tft.width(), 32, COLOR_HEADER);
     u8g.setFont(u8g2_font_helvB14_tf);
@@ -204,10 +205,7 @@ void showInfoDisplay(bool firstrun) {
       u8g.print(labels[i]);
       if (i) tft.drawFastHLine(10, 35 + i * 19, tft.width() - 20, COLOR_LINE);
     }
-    drawInfoButton();
-  } else if (infoConfirm && millis() - infoConfirmMillis > INFO_CONFIRM_MS) {
-    infoConfirm = false;
-    drawInfoButton();
+    drawInfoButtons();
   }
 
   if (!firstrun && millis() - lastMillis < 2000) return;
@@ -222,7 +220,6 @@ void showInfoDisplay(bool firstrun) {
     NetConfig.hostname,
     WiFi.macAddress(),
     HomeMaticConfig.ccuIP,
-    NetConfig.ntp,
     VERSION_UPPER "." VERSION_LOWER " (" __DATE__ ")"
   };
   if (values[1] != shown[1]) {
@@ -242,17 +239,13 @@ void showInfoDisplay(bool firstrun) {
   }
 }
 
-// The setup portal needs port 80, so it only opens after a restart. The first tap asks for a second one.
-void tapInfoButton() {
-  if (!infoConfirm) {
-    infoConfirm = true;
-    infoConfirmMillis = millis();
-    drawInfoButton();
-    return;
-  }
-  DPRINTLN(F("Setup portal requested on the display. Restarting."));
-  drawButton(8, INFO_BUTTON_TOP, tft.width() - 16, INFO_BUTTON_HEIGHT, COLOR_CANCEL, "Startet neu ...");
-  bootConfigMode(true);
+// The setup portal needs port 80, so it only opens after a restart
+void tapInfoButton(int16_t y) {
+  if (millis() - infoShownMillis < INFO_LOCK_MS) return;
+  bool setup = y < INFO_BUTTON2_TOP - 2;
+  DPRINT(F("Restart requested on the display, setup portal: ")); DPRINTLN(setup ? "yes" : "no");
+  drawButton(8, setup ? INFO_BUTTON_TOP : INFO_BUTTON2_TOP, tft.width() - 16, INFO_BUTTON_HEIGHT, COLOR_CANCEL, "Startet neu ...");
+  if (setup) bootConfigMode(true);
   ESP.restart();
 }
 

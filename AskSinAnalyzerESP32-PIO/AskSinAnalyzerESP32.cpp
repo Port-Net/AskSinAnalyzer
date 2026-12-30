@@ -392,7 +392,7 @@ void setup() {
 #ifdef USE_DISPLAY
   initTFT();
   ts.begin();
-  ts.setRotation(3); // same as the display
+  ts.setRotation(1); // the panel is mounted upside down compared to the display (rotation 3)
 #endif
 
   if (ONLINE_MODE) {
@@ -488,12 +488,12 @@ void loop() {
             currentScreen = ONLINE_MODE ? INFO : TELEGRAM_LIST;
             break;
           case INFO:
-            if (touchY >= INFO_BUTTON_TOP - 6) tapInfoButton();
+            if (touchY >= INFO_BUTTON_TOP - 2) tapInfoButton(touchY);
             else currentScreen = TELEGRAM_LIST;
             break;
           case AP_SCREEN:
             // the QR code stays until the portal closes
-            if (touchX >= AP_BUTTON_LEFT - 6 && touchY >= AP_BUTTON_TOP - 6) {
+            if (touchY >= AP_BUTTON_TOP - 6) {
               DPRINTLN(F("Setup cancelled on the display. Restarting."));
               ESP.restart();
             }
