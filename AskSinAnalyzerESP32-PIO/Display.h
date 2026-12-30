@@ -142,46 +142,118 @@ void refreshDisplayLog(bool firstrun) {
 }
 
 
-void showInfoDisplay(bool firstrun) {
-  if (firstrun) {
-    tft.fillRect(0, 0, tft.width(), tft.height(), ILI9341_BLACK);
+#define COLOR_HEADER       0x1A2C  // dark blue
+#define COLOR_BUTTON       0x1C9F  // blue
+#define COLOR_LABEL        0x9CF3  // grey
+#define COLOR_CANCEL       0x5ACB  // middle grey
+#define COLOR_LINE         0x2965  // dark grey
+#define INFO_BUTTON_TOP    194
+#define INFO_BUTTON_HEIGHT  40
+#define INFO_CONFIRM_MS   5000
+#define AP_BUTTON_LEFT     172
+#define AP_BUTTON_TOP      158
 
-    u8g.setFont(u8g2_font_7x14_mr);
-    u8g.setForegroundColor(ILI9341_WHITE);
-    u8g.setCursor(0, 40);
+bool infoConfirm = false;             // the button was tapped once
+unsigned long infoConfirmMillis = 0;
 
-    u8g.print(F("         Version: ")); u8g.println(VERSION_UPPER "." VERSION_LOWER " (" __DATE__ " " __TIME__ ")"); u8g.setFont(u8g2_font_7x13_mr); u8g.println(); u8g.setFont(u8g2_font_7x14_mr);
-    u8g.println();
-    u8g.print(F("     Mac-Address: ")); u8g.println(WiFi.macAddress()); u8g.setFont(u8g2_font_7x13_mr); u8g.println(); u8g.setFont(u8g2_font_7x14_mr);
-    u8g.print(F("            SSID: ")); u8g.println(WiFi.SSID()); u8g.setFont(u8g2_font_7x13_mr); u8g.println(); u8g.setFont(u8g2_font_7x14_mr);
-    u8g.print(F("            RSSI: ")); u8g.print(WiFi.RSSI()); u8g.println(F(" dBm")); u8g.setFont(u8g2_font_7x13_mr); u8g.println(); u8g.setFont(u8g2_font_7x14_mr);
-    u8g.println();
-    u8g.print(F("              IP: ")); u8g.println(WiFi.localIP()); u8g.setFont(u8g2_font_7x13_mr); u8g.println(); u8g.setFont(u8g2_font_7x14_mr);
-    u8g.print(F("             NTP: ")); u8g.println(NetConfig.ntp); u8g.setFont(u8g2_font_7x13_mr); u8g.println(); u8g.setFont(u8g2_font_7x14_mr);
-    u8g.println();
-    u8g.print(F("          CCU IP: ")); u8g.println(HomeMaticConfig.ccuIP); u8g.setFont(u8g2_font_7x13_mr); u8g.println(); u8g.setFont(u8g2_font_7x14_mr);
+void drawButton(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color, const char* text) {
+  tft.fillRoundRect(x, y, w, h, 8, color);
+  u8g.setFont(u8g2_font_helvB14_tf);
+  u8g.setForegroundColor(ILI9341_WHITE);
+  u8g.setBackgroundColor(color);
+  u8g.setCursor(x + (w - u8g.getUTF8Width(text)) / 2, y + h / 2 + 7);
+  u8g.print(text);
+  u8g.setBackgroundColor(ILI9341_BLACK);
+}
+
+void drawInfoButton() {
+  drawButton(8, INFO_BUTTON_TOP, tft.width() - 16, INFO_BUTTON_HEIGHT, infoConfirm ? ILI9341_RED : COLOR_BUTTON,
+             infoConfirm ? "Nochmal tippen: Neustart" : "WLAN einrichten");
+}
+
+// Four bars, right end at x, bottom at y
+void drawSignalBars(int16_t x, int16_t y, int rssi) {
+  uint8_t bars = rssi >= 0 ? 0 : rssi >= -60 ? 4 : rssi >= -70 ? 3 : rssi >= -80 ? 2 : 1;
+  for (uint8_t i = 0; i < 4; i++) {
+    int16_t h = 5 + i * 5;
+    tft.fillRect(x - (4 - i) * 8, y - h, 6, h, i < bars ? ILI9341_WHITE : COLOR_LABEL);
   }
 }
 
-void showConfigDisplay(bool firstrun) {
+void showInfoDisplay(bool firstrun) {
+  static const char* const labels[] = { "WLAN", "Signal", "IP-Adresse", "Name", "MAC", "CCU", "NTP", "Version" };
+  const uint8_t rows = sizeof(labels) / sizeof(labels[0]);
+  static String shown[rows];
+  static unsigned long lastMillis = 0;
+
   if (firstrun) {
-    tft.fillRect(0, 0, tft.width(), tft.height(), ILI9341_GREEN);
-
-    u8g.setFont(u8g2_font_7x14_mr);
+    infoConfirm = false;
+    tft.fillScreen(ILI9341_BLACK);
+    tft.fillRect(0, 0, tft.width(), 32, COLOR_HEADER);
+    u8g.setFont(u8g2_font_helvB14_tf);
     u8g.setForegroundColor(ILI9341_WHITE);
-    u8g.setCursor(0, 40);
-
-    u8g.print(F("         Version: ")); u8g.println(VERSION_UPPER "." VERSION_LOWER " (" __DATE__ " " __TIME__ ")"); u8g.setFont(u8g2_font_7x13_mr); u8g.println(); u8g.setFont(u8g2_font_7x14_mr);
-    u8g.println();
-    u8g.print(F("     Mac-Address: ")); u8g.println(WiFi.macAddress()); u8g.setFont(u8g2_font_7x13_mr); u8g.println(); u8g.setFont(u8g2_font_7x14_mr);
-    u8g.print(F("            SSID: ")); u8g.println(WiFi.SSID()); u8g.setFont(u8g2_font_7x13_mr); u8g.println(); u8g.setFont(u8g2_font_7x14_mr);
-    u8g.print(F("            RSSI: ")); u8g.print(WiFi.RSSI()); u8g.println(F(" dBm")); u8g.setFont(u8g2_font_7x13_mr); u8g.println(); u8g.setFont(u8g2_font_7x14_mr);
-    u8g.println();
-    u8g.print(F("              IP: ")); u8g.println(WiFi.localIP()); u8g.setFont(u8g2_font_7x13_mr); u8g.println(); u8g.setFont(u8g2_font_7x14_mr);
-    u8g.print(F("             NTP: ")); u8g.println(NetConfig.ntp); u8g.setFont(u8g2_font_7x13_mr); u8g.println(); u8g.setFont(u8g2_font_7x14_mr);
-    u8g.println();
-    u8g.print(F("          CCU IP: ")); u8g.println(HomeMaticConfig.ccuIP); u8g.setFont(u8g2_font_7x13_mr); u8g.println(); u8g.setFont(u8g2_font_7x14_mr);
+    u8g.setBackgroundColor(COLOR_HEADER);
+    u8g.setCursor(10, 23);
+    u8g.print("WLAN und Gerät");
+    u8g.setBackgroundColor(ILI9341_BLACK);
+    u8g.setFont(u8g2_font_helvR12_tf);
+    u8g.setForegroundColor(COLOR_LABEL);
+    for (uint8_t i = 0; i < rows; i++) {
+      shown[i] = "";
+      u8g.setCursor(10, 50 + i * 19);
+      u8g.print(labels[i]);
+      if (i) tft.drawFastHLine(10, 35 + i * 19, tft.width() - 20, COLOR_LINE);
+    }
+    drawInfoButton();
+  } else if (infoConfirm && millis() - infoConfirmMillis > INFO_CONFIRM_MS) {
+    infoConfirm = false;
+    drawInfoButton();
   }
+
+  if (!firstrun && millis() - lastMillis < 2000) return;
+  lastMillis = millis();
+
+  bool connected = WiFi.status() == WL_CONNECTED;
+  int rssi = connected ? WiFi.RSSI() : 0;
+  String values[rows] = {
+    connected ? WiFi.SSID() : String("nicht verbunden"),
+    connected ? String(rssi) + " dBm" : String("-"),
+    connected ? WiFi.localIP().toString() : String("-"),
+    NetConfig.hostname,
+    WiFi.macAddress(),
+    HomeMaticConfig.ccuIP,
+    NetConfig.ntp,
+    VERSION_UPPER "." VERSION_LOWER " (" __DATE__ ")"
+  };
+  if (values[1] != shown[1]) {
+    tft.fillRect(tft.width() - 44, 4, 36, 24, COLOR_HEADER);
+    drawSignalBars(tft.width() - 10, 26, rssi);
+  }
+  u8g.setFont(u8g2_font_helvB12_tf);
+  for (uint8_t i = 0; i < rows; i++) {
+    if (values[i] == shown[i]) continue;
+    shown[i] = values[i];
+    String text = values[i];
+    while (text.length() > 0 && u8g.getUTF8Width(text.c_str()) > tft.width() - 118) text.remove(text.length() - 1);
+    tft.fillRect(108, 36 + i * 19, tft.width() - 108, 18, ILI9341_BLACK);
+    u8g.setForegroundColor(i == 0 && !connected ? ILI9341_RED : ILI9341_WHITE);
+    u8g.setCursor(108, 50 + i * 19);
+    u8g.print(text);
+  }
+}
+
+// The setup portal needs port 80, so it only opens after a restart. The first tap asks for a second one.
+void tapInfoButton() {
+  if (!infoConfirm) {
+    infoConfirm = true;
+    infoConfirmMillis = millis();
+    drawInfoButton();
+    return;
+  }
+  DPRINTLN(F("Setup portal requested on the display. Restarting."));
+  drawButton(8, INFO_BUTTON_TOP, tft.width() - 16, INFO_BUTTON_HEIGHT, COLOR_CANCEL, "Startet neu ...");
+  bootConfigMode(true);
+  ESP.restart();
 }
 
 uint16_t getRssiForegroundColor(uint8_t type) {
@@ -415,8 +487,10 @@ void showAPModeDisplay() {
   u8g.setCursor(172, 65);  u8g.print("QR-Code scannen,");
   u8g.setCursor(172, 82);  u8g.print("dann oeffnet sich");
   u8g.setCursor(172, 99);  u8g.print("die Einrichtung.");
-  u8g.setCursor(172, 133); u8g.print("Falls nicht:");
-  u8g.setCursor(172, 150); u8g.print(WifiSetupClass::portalUrl());
+  u8g.setCursor(172, 125); u8g.print("Falls nicht:");
+  u8g.setCursor(172, 142); u8g.print(WifiSetupClass::portalUrl());
+  drawButton(AP_BUTTON_LEFT, AP_BUTTON_TOP, tft.width() - AP_BUTTON_LEFT - 8, 38, COLOR_CANCEL, "Abbrechen");
+  u8g.setFont(u8g2_font_7x13_mr);
 
   u8g.setCursor(5, 216);   u8g.print("WLAN:     " + ssid);
   u8g.setCursor(5, 233);   u8g.print("Passwort: " + password);

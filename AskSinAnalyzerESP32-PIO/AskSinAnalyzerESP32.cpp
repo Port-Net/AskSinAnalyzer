@@ -80,13 +80,16 @@ U8G2_FOR_ADAFRUIT_GFX u8g;
 
 #define DISPLAY_LOG_LINE_HEIGHT  15
 #define DISPLAY_LOG_OFFSET_TOP   27
-enum Screens { TELEGRAM_LIST, RSSI_TEXT, RSSI_GRAPHIC, CONFIG_SCREEN, INFO, AP_SCREEN };
+enum Screens { TELEGRAM_LIST, RSSI_TEXT, RSSI_GRAPHIC, INFO, AP_SCREEN };
 uint8_t currentScreen = TELEGRAM_LIST;
 bool screenChanged = true;
 uint16_t currentCircleColor = ILI9341_RED;
 #ifdef USE_TOUCH
 #define TOUCH_CS                 14
 XPT2046_Touchscreen ts(TOUCH_CS);
+// Last touch in display pixels, also in /getConfig to check the alignment of the touch panel
+int16_t touchX = -1;
+int16_t touchY = -1;
 #endif
 #endif
 
@@ -389,7 +392,7 @@ void setup() {
 #ifdef USE_DISPLAY
   initTFT();
   ts.begin();
-  ts.setRotation(1);
+  ts.setRotation(3); // same as the display
 #endif
 
   if (ONLINE_MODE) {
@@ -461,43 +464,45 @@ void loop() {
     static uint32_t last_allCount = 0;
 
     static bool last_pinstate = HIGH;
-    bool wastouched = false;
+    static bool wastouched = false;
+    static unsigned long lastTouchMillis = 0;
 
     //check for button press and set screen
-    boolean istouched = ts.touched();
-
-    if (istouched) {
-      TS_Point p = ts.getPoint();
+    if (ts.touched()) {
+      lastTouchMillis = millis();
       if (!wastouched) {
-        DPRINTLN(F("Touch"));
-        DPRINT(F("pos:"));DPRINT(p.x);DPRINT(F(":"));DPRINTLN(p.y);
-        DPRINT(F("SWITCH SCREEN TO "));
+        wastouched = true;
+        TS_Point p = ts.getPoint();
+        touchX = constrain(map(p.x, 200, 3900, 0, tft.width()), 0, tft.width() - 1);
+        touchY = constrain(map(p.y, 200, 3900, 0, tft.height()), 0, tft.height() - 1);
+        DPRINT(F("Touch at ")); DPRINT(touchX); DPRINT(F(":")); DPRINTLN(touchY);
+        uint8_t oldScreen = currentScreen;
         switch (currentScreen) {
           case TELEGRAM_LIST:
             currentScreen = RSSI_TEXT;
-            DPRINTLN(F("RSSI_TEXT"));
             break;
           case RSSI_TEXT:
             currentScreen = RSSI_GRAPHIC;
-            DPRINTLN(F("RSSI_GRAPHIC"));
             break;
           case RSSI_GRAPHIC:
-            currentScreen = CONFIG_SCREEN;
-            DPRINTLN(F("CONFIG"));
-            break;
-          case CONFIG_SCREEN:
             currentScreen = ONLINE_MODE ? INFO : TELEGRAM_LIST;
-            DPRINTLN(F(ONLINE_MODE ? "INFO" : "TELEGRAM_LIST"));
             break;
           case INFO:
+            if (touchY >= INFO_BUTTON_TOP - 6) tapInfoButton();
+            else currentScreen = TELEGRAM_LIST;
+            break;
           case AP_SCREEN:
-            currentScreen = TELEGRAM_LIST;
-            DPRINTLN(F("TELEGRAM_LIST"));
+            // the QR code stays until the portal closes
+            if (touchX >= AP_BUTTON_LEFT - 6 && touchY >= AP_BUTTON_TOP - 6) {
+              DPRINTLN(F("Setup cancelled on the display. Restarting."));
+              ESP.restart();
+            }
             break;
         }
-        screenChanged = true;
+        if (currentScreen != oldScreen) screenChanged = true;
       }
-      wastouched = istouched;
+    } else if (millis() - lastTouchMillis > 80) { //debounce
+      wastouched = false;
     }
     if (digitalRead(START_WIFIMANAGER_PIN) == LOW && last_pinstate == HIGH) {
       delay(100); //debounce
@@ -540,9 +545,6 @@ void loop() {
         break;
       case RSSI_GRAPHIC:
         showRSSI_GRAPHICDisplay(screenChanged);
-        break;
-      case CONFIG_SCREEN:
-        showConfigDisplay(screenChanged);
         break;
       case INFO:
         showInfoDisplay(screenChanged);

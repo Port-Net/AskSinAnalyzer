@@ -261,6 +261,9 @@ void getConfig (AsyncWebServerRequest *request) {
   // Grund des letzten Neustarts; nach einem Absturz Ursache, Task und Backtrace (siehe recordPanic)
   json += ",\"resetreason\":" + String((int)esp_reset_reason());
   json += ",\"uptime_s\":" + String(millis() / 1000);
+  #if defined(USE_DISPLAY) && defined(USE_TOUCH)
+  json += ",\"touch\":[" + String(touchX) + "," + String(touchY) + "]";
+  #endif
   // only memory usable for data: the ESP.get...Heap() functions also count free IRAM
   json += ",\"freeheap\":" + String(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
   json += ",\"minfreeheap\":" + String(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
