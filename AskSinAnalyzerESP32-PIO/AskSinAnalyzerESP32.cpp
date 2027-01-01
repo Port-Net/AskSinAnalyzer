@@ -20,10 +20,11 @@ const String CCU_SV_ALARM   = "AskSinAnalyzerAlarm";  //name of the used system 
 #include "soc/rtc_cntl_reg.h"
 #include "Debug.h"
 #include <Preferences.h>
-#include "WM.h"
+#include <WiFi.h>
+#include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <ESPAsyncWebServer.h>
-#include <ESP32httpUpdate.h>
+#include <HTTPUpdate.h>
 #include <ESPmDNS.h>
 #include <ArduinoOTA.h>
 #include <TimeLib.h>
@@ -44,6 +45,9 @@ const String CCU_SV_ALARM   = "AskSinAnalyzerAlarm";  //name of the used system 
 #define HAS_DISPLAY 0
 #endif
 #include "RingBuffer.h"
+#include <esp_heap_caps.h>
+#include <esp_memory_utils.h>
+#include <memory>
 
 #define VERSION_UPPER "3"
 #define VERSION_LOWER "8"
@@ -76,12 +80,16 @@ U8G2_FOR_ADAFRUIT_GFX u8g;
 
 #define DISPLAY_LOG_LINE_HEIGHT  15
 #define DISPLAY_LOG_OFFSET_TOP   27
-enum Screens { TELEGRAM_LIST, RSSI_TEXT, RSSI_GRAPHIC, CONFIG_SCREEN, INFO };
+enum Screens { TELEGRAM_LIST, RSSI_TEXT, RSSI_GRAPHIC, INFO, AP_SCREEN };
 uint8_t currentScreen = TELEGRAM_LIST;
+bool screenChanged = true;
 uint16_t currentCircleColor = ILI9341_RED;
 #ifdef USE_TOUCH
 #define TOUCH_CS                 14
 XPT2046_Touchscreen ts(TOUCH_CS);
+// Last touch in display pixels, also in /getConfig to check the alignment of the touch panel
+int16_t touchX = -1;
+int16_t touchY = -1;
 #endif
 #endif
 
@@ -89,6 +97,7 @@ XPT2046_Touchscreen ts(TOUCH_CS);
 
 #define IPSIZE                16
 #define VARIABLESIZE          255
+#define CCUSIZE               64 // IP or hostname
 #define DEFAULT_NTP_SERVER    "pool.ntp.org"
 #define DEFAULT_HOSTNAME      "AskSinAnalyzer"
 
@@ -104,7 +113,7 @@ struct _NetConfig {
 
 enum BackendTypes { BT_CCU, BT_OTHER };
 struct _HomeMaticConfig {
-  char ccuIP[IPSIZE]            = "";
+  char ccuIP[CCUSIZE]           = "";
   uint8_t backendType           = BT_CCU;
   bool CCUuseHTTPS              = false;
   char backendUrl[VARIABLESIZE] = "";
@@ -132,7 +141,7 @@ struct _DisplayConfig {
 
 struct _LogTable {
   uint32_t lognumber                  = 0;
-  time_t   time                       = 0;
+  uint32_t time                       = 0; // not time_t: 64 bit since IDF 5
   uint32_t from                       = 0;
   uint32_t to                         = 0;
   int      rssi                       = -255;
@@ -145,18 +154,61 @@ struct _LogTable {
 RingStack<_LogTable,MAX_LOG_ENTRIES> LogTable;
 
 struct _DcTable {
-  time_t   time                       = 0;
+  uint32_t time                       = 0; // not time_t: 64 bit since IDF 5
   uint32_t from                       = 0;
   uint32_t to                         = 0;
   uint8_t  len                        = 0;
 };
-RingStack<_DcTable,MAX_DC_ENTRIES> DcTable;
+
+// Same as RingStack, but in the part of the IRAM that the program does not use. That memory can only be accessed in whole
+// 32 bit words, so it is lost for everything else, and the normal RAM is scarce with core 4. An entry is packed into
+// three words; volatile keeps the compiler from reading single bytes. Falls back to normal RAM.
+class DcRing {
+  volatile uint32_t* _words = nullptr;
+  int      _newest = 0;
+  int      _count  = 0;
+  uint32_t _total  = 0;
+
+public:
+  bool begin () {
+    if (!_words) _words = (volatile uint32_t*)heap_caps_malloc(MAX_DC_ENTRIES * 3 * sizeof(uint32_t), MALLOC_CAP_32BIT);
+    return _words != nullptr;
+  }
+  bool inIram () const { return esp_ptr_in_iram((const void*)_words); }
+  int count () const { return _count; }
+  uint32_t total () const { return _total; }
+
+  void add (const _DcTable& entry) {
+    int newest = (_newest + MAX_DC_ENTRIES - 1) % MAX_DC_ENTRIES;
+    volatile uint32_t* w = _words + newest * 3;
+    w[0] = entry.time;
+    w[1] = (entry.from << 8) | entry.len;
+    w[2] = entry.to;
+    _newest = newest;
+    if (_count < MAX_DC_ENTRIES) _count++;
+    _total++;
+  }
+  void pop () { if (_count) _count--; }
+
+  // 0 = newest
+  _DcTable operator [] (int index) const {
+    _DcTable entry;
+    if (index < 0 || index >= _count) return entry;
+    volatile uint32_t* w = _words + ((_newest + index) % MAX_DC_ENTRIES) * 3;
+    uint32_t fromLen = w[1];
+    entry.time = w[0];
+    entry.from = fromLen >> 8;
+    entry.len  = fromLen & 0xff;
+    entry.to   = w[2];
+    return entry;
+  }
+} DcTable;
 
 uint16_t   logLengthDisplay           = 0;
 
 enum RssiTypes { RSSITYPE_NONE, RSSITYPE_HMRF, RSSITYPE_HMIP };
 struct _RSSILogTable {
-  time_t   time                       = 0;
+  uint32_t time                       = 0; // not time_t: 64 bit since IDF 5
   int      rssi                       = -255;
   uint32_t from                       = 0;
   uint8_t  type                       = RSSITYPE_NONE;
@@ -167,7 +219,7 @@ bool       rssiAlarmTriggered             = false;
 
 struct _SerialBuffer {
   String   Msg            = "";
-  time_t   t              = 0;
+  uint32_t t              = 0;
 } SerialBuffer[255];
 uint8_t  msgBufferCount = 0;
 
@@ -195,11 +247,7 @@ Syslog Logger;
 // Absturz-Rekorder: der Panic-Handler legt Ursache, Task und Backtrace im RTC-Speicher ab,
 // der einen Software-Neustart uebersteht. /getConfig liefert sie nach dem Neustart aus
 // (panic_*); die Adressen lassen sich mit xtensa-esp32-elf-addr2line und firmware.elf aufloesen.
-// Benoetigt im Linker: -Wl,--wrap=esp_panic_handler (platformio.ini)
 #include <esp_system.h>
-#include <esp_private/panic_internal.h>
-#include <esp_debug_helpers.h>
-#include <freertos/xtensa_context.h>
 #define PANIC_MAGIC 0x5A5A4321UL
 #define PANIC_BT_DEPTH 16
 RTC_NOINIT_ATTR uint32_t panicMagic;
@@ -215,37 +263,22 @@ char     panicPrevReason[48] = "";
 char     panicPrevTask[16] = "";
 uint32_t panicPrevBt[PANIC_BT_DEPTH] = {0};
 
-static inline uint32_t IRAM_ATTR panicPc(uint32_t pc) {
-  if (pc & 0x80000000) pc = (pc & 0x3fffffff) | 0x40000000;
-  return pc - 3;
-}
-
-extern "C" void __real_esp_panic_handler(panic_info_t *info);
-extern "C" void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t *info) {
+void IRAM_ATTR recordPanic(arduino_panic_info_t *info, void *) {
   panicMagic = 0;
   panicCore = info->core;
-  panicAddr = (uint32_t)info->addr;
+  panicAddr = (uint32_t)info->pc;
   uint8_t i = 0;
   if (info->reason) for (; i < sizeof(panicReason) - 1 && info->reason[i]; i++) panicReason[i] = info->reason[i];
   panicReason[i] = 0;
   panicTask[0] = 0;
-  TaskHandle_t t = xTaskGetCurrentTaskHandleForCPU(info->core);
+  TaskHandle_t t = xTaskGetCurrentTaskHandleForCore(info->core);
   if (t) {
-    const char *n = pcTaskGetTaskName(t);
+    const char *n = pcTaskGetName(t);
     for (i = 0; n && i < sizeof(panicTask) - 1 && n[i]; i++) panicTask[i] = n[i];
     panicTask[i] = 0;
   }
-  for (i = 0; i < PANIC_BT_DEPTH; i++) panicBt[i] = 0;
-  if (info->frame) {
-    const XtExcFrame *f = (const XtExcFrame *)info->frame;
-    esp_backtrace_frame_t bt = { .pc = f->pc, .sp = f->a1, .next_pc = f->a0 };
-    for (i = 0; i < PANIC_BT_DEPTH; i++) {
-      panicBt[i] = panicPc(bt.pc);
-      if (bt.next_pc == 0 || !esp_backtrace_get_next_frame(&bt)) break;
-    }
-  }
+  for (i = 0; i < PANIC_BT_DEPTH; i++) panicBt[i] = i < info->backtrace_len ? info->backtrace[i] : 0;
   panicMagic = PANIC_MAGIC;
-  __real_esp_panic_handler(info);
 }
 
 void loadPanicRecord() {
@@ -258,6 +291,7 @@ void loadPanicRecord() {
     memcpy(panicPrevBt, panicBt, sizeof(panicPrevBt));
   }
   panicMagic = 0;
+  set_arduino_panic_handler(recordPanic, NULL);
 }
 
 #include "Config.h"
@@ -271,13 +305,66 @@ void loadPanicRecord() {
 
 
 
+// Everything that needs the WiFi. Called once, as soon as it is connected and the setup portal is closed.
+void startServices() {
+  servicesStarted = true;
+  isOnline = true;
+  bool mdns_ok = initmDNS();
+  DPRINT(F("- INIT MDNS DONE. STATUS: ")); DPRINTLN(mdns_ok == true ? "OK" : "FAIL");
+  timeOK = doNTPinit();
+  bootTime = timeOK ? now() : 0;
+  DPRINT(F("- INIT NTP DONE.          NTP IS "));   DPRINTLN(timeOK ? "AVAILABLE (" + getDatum(now()) + " " + getUhrzeit(now()) + ")" : "NOT AVAILABLE");
+
+  ArduinoOTA.setHostname(NetConfig.hostname);
+  ArduinoOTA.onStart([]() {
+    String type;
+    if (ArduinoOTA.getCommand() == U_FLASH)
+      type = "sketch";
+    else // U_SPIFFS
+      type = "filesystem";
+    // NOTE: if updating SPIFFS this would be the place to unmount SPIFFS using SPIFFS.end()
+    Serial.println("Debug: Start updating " + type);
+  });
+  ArduinoOTA.onEnd([]() {
+    Serial.println("\nDebug: End");
+  });
+  ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
+    Serial.printf("Debug: Progress: %u%%\r", (progress / (total / 100)));
+  });
+  ArduinoOTA.onError([](ota_error_t error) {
+    Serial.printf("Debug: Error[%u]: ", error);
+    if (error == OTA_AUTH_ERROR) Serial.println("Auth Failed");
+    else if (error == OTA_BEGIN_ERROR) Serial.println("Begin Failed");
+    else if (error == OTA_CONNECT_ERROR) Serial.println("Connect Failed");
+    else if (error == OTA_RECEIVE_ERROR) Serial.println("Receive Failed");
+    else if (error == OTA_END_ERROR) Serial.println("End Failed");
+  }); 
+  ArduinoOTA.begin();
+  DPRINTLN(F("- INIT OTA DONE."));
+
+  initWebServer();
+  DPRINTLN(F("- INIT WEBSERVER DONE."));
+  createJSONDevList(fetchAskSinAnalyzerDevList());
+  Logger.begin("192.168.1.210", 514, SYSLOG_LEVEL_ALL);
+  Logger.setLevel(SYSLOG_LEVEL_ALL);
+  DPRINTLN(F("DONE"));
+}
+
 void setup() {
+  bool tablesOk = DcTable.begin() && LogTable.begin() && RSSILogTable.begin(); // biggest first
+  wifiSetup.checkBootCount(); // before everything slow: 3 quick power-ons open the setup portal
   loadPanicRecord();
   WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0); // disable brownout detection
   DINIT(115200, F("\nASKSINANALYZER ESP32 " VERSION_UPPER "." VERSION_LOWER " (" __DATE__ " " __TIME__ ")\n--------------------------------"));
+  DPRINT(F("- DcTable is in ")); DPRINTLN(DcTable.inIram() ? "IRAM" : "DRAM");
+  if (!tablesOk) {
+    DPRINTLN(F("Not enough memory for the log tables. Restarting."));
+    delay(5000);
+    ESP.restart();
+  }
   //ccpinMode(SD_CS, OUTPUT);
+  Serial1.setRxBufferSize(2048); // only works before begin()
   Serial1.begin(EXTSERIALBAUDRATE, SERIAL_8N1, EXTSERIALRX_PIN, EXTSERIALTX_PIN);
-  Serial1.setRxBufferSize(2048);
 
   pinMode(START_WIFIMANAGER_PIN, INPUT_PULLUP);
   #ifndef USE_TOUCH
@@ -305,11 +392,11 @@ void setup() {
 #ifdef USE_DISPLAY
   initTFT();
   ts.begin();
-  ts.setRotation(1);
+  ts.setRotation(1); // the panel is mounted upside down compared to the display (rotation 3)
 #endif
 
   if (ONLINE_MODE) {
-    if (!loadSystemConfig()) startWifiManager = true;
+    loadSystemConfig();
 
     DPRINTLN(F("- Config-Modus durch bootConfigMode aktivieren? "));
     if (bootConfigMode() == true) {
@@ -326,47 +413,7 @@ void setup() {
     
     isOnline = doWifiConnect();
     DPRINT(F("- INIT WIFI CONNECT DONE. WIFI IS ")); DPRINTLN(isOnline ? "AVAILABLE" : "NOT AVAILABLE");
-    bool mdns_ok = initmDNS();
-    DPRINT(F("- INIT MDNS DONE. STATUS: ")); DPRINTLN(mdns_ok == true ? "OK" : "FAIL");
-    timeOK = doNTPinit();
-    bootTime = timeOK ? now() : 0;
-    DPRINT(F("- INIT NTP DONE.          NTP IS "));   DPRINTLN(timeOK ? "AVAILABLE (" + getDatum(now()) + " " + getUhrzeit(now()) + ")" : "NOT AVAILABLE");
-
-    if(isOnline) {
-      ArduinoOTA.setHostname(NetConfig.hostname);
-      ArduinoOTA.onStart([]() {
-        String type;
-        if (ArduinoOTA.getCommand() == U_FLASH)
-          type = "sketch";
-        else // U_SPIFFS
-          type = "filesystem";
-        // NOTE: if updating SPIFFS this would be the place to unmount SPIFFS using SPIFFS.end()
-        Serial.println("Debug: Start updating " + type);
-      });
-      ArduinoOTA.onEnd([]() {
-        Serial.println("\nDebug: End");
-      });
-      ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
-        Serial.printf("Debug: Progress: %u%%\r", (progress / (total / 100)));
-      });
-      ArduinoOTA.onError([](ota_error_t error) {
-        Serial.printf("Debug: Error[%u]: ", error);
-        if (error == OTA_AUTH_ERROR) Serial.println("Auth Failed");
-        else if (error == OTA_BEGIN_ERROR) Serial.println("Begin Failed");
-        else if (error == OTA_CONNECT_ERROR) Serial.println("Connect Failed");
-        else if (error == OTA_RECEIVE_ERROR) Serial.println("Receive Failed");
-        else if (error == OTA_END_ERROR) Serial.println("End Failed");
-      }); 
-      ArduinoOTA.begin();
-      DPRINTLN(F("- INIT OTA DONE."));
-    }
-
-    initWebServer();
-    DPRINTLN(F("- INIT WEBSERVER DONE."));
-    createJSONDevList(fetchAskSinAnalyzerDevList());
-    Logger.begin("192.168.1.210", 514, SYSLOG_LEVEL_ALL);
-    Logger.setLevel(SYSLOG_LEVEL_ALL);
-    DPRINTLN(F("DONE"));
+    if (isOnline) startServices();
   }
 
 #ifdef USE_DISPLAY
@@ -386,7 +433,7 @@ void loop() {
   }
 
   if (ONLINE_MODE) {
-    checkWifi();
+    handleWifi();
     checkUpdate(updateUrl);
   }
 
@@ -417,43 +464,45 @@ void loop() {
     static uint32_t last_allCount = 0;
 
     static bool last_pinstate = HIGH;
-    static bool screenChanged = true;
-    bool wastouched = false;
+    static bool wastouched = false;
+    static unsigned long lastTouchMillis = 0;
 
     //check for button press and set screen
-    boolean istouched = ts.touched();
-
-    if (istouched) {
-      TS_Point p = ts.getPoint();
+    if (ts.touched()) {
+      lastTouchMillis = millis();
       if (!wastouched) {
-        DPRINTLN(F("Touch"));
-        DPRINT(F("pos:"));DPRINT(p.x);DPRINT(F(":"));DPRINTLN(p.y);
-        DPRINT(F("SWITCH SCREEN TO "));
+        wastouched = true;
+        TS_Point p = ts.getPoint();
+        touchX = constrain(map(p.x, 200, 3900, 0, tft.width()), 0, tft.width() - 1);
+        touchY = constrain(map(p.y, 200, 3900, 0, tft.height()), 0, tft.height() - 1);
+        DPRINT(F("Touch at ")); DPRINT(touchX); DPRINT(F(":")); DPRINTLN(touchY);
+        uint8_t oldScreen = currentScreen;
         switch (currentScreen) {
           case TELEGRAM_LIST:
             currentScreen = RSSI_TEXT;
-            DPRINTLN(F("RSSI_TEXT"));
             break;
           case RSSI_TEXT:
             currentScreen = RSSI_GRAPHIC;
-            DPRINTLN(F("RSSI_GRAPHIC"));
             break;
           case RSSI_GRAPHIC:
-            currentScreen = CONFIG_SCREEN;
-            DPRINTLN(F("CONFIG"));
-            break;
-          case CONFIG_SCREEN:
             currentScreen = ONLINE_MODE ? INFO : TELEGRAM_LIST;
-            DPRINTLN(F(ONLINE_MODE ? "INFO" : "TELEGRAM_LIST"));
             break;
           case INFO:
-            currentScreen = TELEGRAM_LIST;
-            DPRINTLN(F("TELEGRAM_LIST"));
+            if (touchY >= INFO_BUTTON_TOP - 2) tapInfoButton(touchY);
+            else currentScreen = TELEGRAM_LIST;
+            break;
+          case AP_SCREEN:
+            // the QR code stays until the portal closes
+            if (touchY >= AP_BUTTON_TOP - 6) {
+              DPRINTLN(F("Setup cancelled on the display. Restarting."));
+              ESP.restart();
+            }
             break;
         }
-        screenChanged = true;
+        if (currentScreen != oldScreen) screenChanged = true;
       }
-      wastouched = istouched;
+    } else if (millis() - lastTouchMillis > 80) { //debounce
+      wastouched = false;
     }
     if (digitalRead(START_WIFIMANAGER_PIN) == LOW && last_pinstate == HIGH) {
       delay(100); //debounce
@@ -473,6 +522,7 @@ void loop() {
           DPRINTLN(F(ONLINE_MODE ? "INFO" : "TELEGRAM_LIST"));
           break;
         case INFO:
+        case AP_SCREEN:
           currentScreen = TELEGRAM_LIST;
           DPRINTLN(F("TELEGRAM_LIST"));
           break;
@@ -496,11 +546,11 @@ void loop() {
       case RSSI_GRAPHIC:
         showRSSI_GRAPHICDisplay(screenChanged);
         break;
-      case CONFIG_SCREEN:
-        showConfigDisplay(screenChanged);
-        break;
       case INFO:
         showInfoDisplay(screenChanged);
+        break;
+      case AP_SCREEN:
+        if (screenChanged) showAPModeDisplay();
         break;
     }
 

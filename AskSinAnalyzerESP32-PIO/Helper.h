@@ -167,8 +167,16 @@ String fetchAskSinAnalyzerDevList() {
     http.end();
 
     if (HomeMaticConfig.backendType == BT_CCU) {
-      payload = payload.substring(payload.indexOf("<ret>"));
-      payload = payload.substring(5, payload.indexOf("</ret>"));
+      // in place, a second copy may not fit into the RAM
+      int start = payload.indexOf("<ret>");
+      int end = payload.indexOf("</ret>", start < 0 ? 0 : start);
+      if (start < 0 || end < 0) {
+        DPRINTLN(F("Unexpected or empty answer from the CCU"));
+        payload = "ERROR";
+      } else {
+        payload.remove(end);
+        payload.remove(0, start + 5);
+      }
     }
     payload.replace("&quot;", "\"");
     //DPRINTLN("result: " + payload);
@@ -210,8 +218,8 @@ struct device_data_t {
 //DynamicJsonDocument JSONDevList(listCapacity);
 //std::map<int, JsonObject> devicemap;
 std::map<int, device_data_t> devicemap;
-void createJSONDevList(String js) {
-  DynamicJsonDocument JSONDevList(ESP.getMaxAllocHeap() * 0.5);
+void createJSONDevList(const String &js) {
+  JsonDocument JSONDevList;
   DeserializationError error = deserializeJson(JSONDevList, js);
   if (error) {
     DPRINT(F(" - JSON DeserializationError: ")); DPRINTLN(error.c_str());
@@ -290,11 +298,12 @@ void addRssiValueToRSSILogTable(int8_t rssi, time_t ts, uint8_t type, const uint
 
 std::map<uint64_t, int> deviceDcMap;
 void addValueToDcTable(time_t ts, const uint32_t from, const uint32_t to, const uint8_t len){
-  DcTable.shift();
-  DcTable[0].time = ts;
-  DcTable[0].from =from;
-  DcTable[0].to = to;
-  DcTable[0].len = len;
+  _DcTable entry;
+  entry.time = ts;
+  entry.from = from;
+  entry.to = to;
+  entry.len = len;
+  DcTable.add(entry);
   while(DcTable[DcTable.count() - 1].time < ts - 3600) {
     Serial.println("pop");
     DcTable.pop();
@@ -321,7 +330,7 @@ String CSV_FILENAME() {
   return fname;
 }
 
-String createCSVFromLogTableEntry(_LogTable lt, bool lng) {
+String createCSVFromLogTableEntry(const _LogTable &lt, bool lng) {
   String csvLine = "";
   String temp = "";
   csvLine += String(lt.lognumber);
@@ -377,7 +386,7 @@ String createCSVFromLogTableEntry(_LogTable lt, bool lng) {
   return csvLine;
 }
 
-String createJSONFromLogTableEntry(_LogTable &lt) {
+String createJSONFromLogTableEntry(const _LogTable &lt) {
   String json = "{";
   json += "\"lognumber\": " + String(lt.lognumber) + ", ";
   json += "\"tstamp\": " + String(lt.time) + ", ";
@@ -403,7 +412,7 @@ String createJSONFromLogTableEntry(_LogTable &lt) {
   return json;
 }
 
-String createJSONFromRSSILogTableEntry(_RSSILogTable &lt) {
+String createJSONFromRSSILogTableEntry(const _RSSILogTable &lt) {
   String json = "{";
   json += "\"tstamp\": " + String(lt.time) + ", ";
   json += "\"rssi\": " + String(lt.rssi) + ", ";
@@ -412,7 +421,7 @@ String createJSONFromRSSILogTableEntry(_RSSILogTable &lt) {
   return json;
 }
 
-String createJSONFromDcTableEntry(_DcTable &lt) {
+String createJSONFromDcTableEntry(const _DcTable &lt) {
   String json = "{";
   json += "\"tstamp\": " + String(lt.time) + ", ";
   json += "\"from\": \"" + String(lt.from, 16) + "\", ";

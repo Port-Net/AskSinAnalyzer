@@ -6,11 +6,14 @@
 #ifndef RINGBUFFER_H_
 #define RINGBUFFER_H_
 
+#include <new>
+
 template<class TYPE,int SIZE>
 class RingStack {
-  TYPE  _buffer[SIZE];
+  TYPE* _buffer = nullptr;
   TYPE* _current;
   int   _count;
+  uint32_t _total = 0;
 
   TYPE& first () {
     return _buffer[0];
@@ -22,16 +25,29 @@ class RingStack {
 
 public:
   RingStack () {
-    _current = &first();
+    _current = nullptr;
     _count = 0;
+  }
+
+  // Call at the start of setup(), before any other access. The tables are too big for the static RAM of core 4, and
+  // memory taken in a constructor (before the scheduler runs) is missing for the system tasks: no boot at all.
+  bool begin () {
+    if( _buffer == nullptr ) _buffer = new (std::nothrow) TYPE[SIZE](); // (): zeroed
+    if( _buffer == nullptr ) return false;
+    _current = &first();
+    return true;
   }
 
   int size () const { return SIZE; }
 
   int count () const { return _count; }
 
+  // number of entries ever added
+  uint32_t total () const { return _total; }
+
   bool shift () {
     if( _count < SIZE ) _count++;
+    _total++;
     _current--;
     if( _current < _buffer ) _current = &last();
     return _count == SIZE;

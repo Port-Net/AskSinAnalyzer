@@ -90,13 +90,13 @@ void onWsEvent(AsyncWebSocket * server, AsyncWebSocketClient * client, AwsEventT
 void setConfig(AsyncWebServerRequest *request) {
   DPRINTLN(F("- setConfig"));
   if (request->hasParam("ccuip", true)) {
-    AsyncWebParameter* p = request->getParam("ccuip", true);
-    p->value().toCharArray(HomeMaticConfig.ccuIP, IPSIZE, 0);
+    const AsyncWebParameter* p = request->getParam("ccuip", true);
+    p->value().toCharArray(HomeMaticConfig.ccuIP, CCUSIZE, 0);
     DPRINT(F("  - ccuip: ")); DPRINTLN(HomeMaticConfig.ccuIP);
   }
 
   if (request->hasParam("backend", true)) {
-    AsyncWebParameter* p = request->getParam("backend", true);
+    const AsyncWebParameter* p = request->getParam("backend", true);
 
     uint8_t val = atoi(p->value().c_str());
     if (val == BT_CCU || val ==  BT_OTHER) {
@@ -108,7 +108,7 @@ void setConfig(AsyncWebServerRequest *request) {
   }
  
   if (request->hasParam("ccuhttps", true)) {
-    AsyncWebParameter* p = request->getParam("ccuhttps", true);
+    const AsyncWebParameter* p = request->getParam("ccuhttps", true);
     uint8_t val = atoi(p->value().c_str());
     if (val == 0 || val == 1) 
       HomeMaticConfig.CCUuseHTTPS = val;
@@ -119,43 +119,43 @@ void setConfig(AsyncWebServerRequest *request) {
   }
 
   if (request->hasParam("backendurl", true)) {
-    AsyncWebParameter* p = request->getParam("backendurl", true);
+    const AsyncWebParameter* p = request->getParam("backendurl", true);
     p->value().toCharArray(HomeMaticConfig.backendUrl, VARIABLESIZE, 0);
     DPRINT(F("  - backend url: ")); DPRINTLN(HomeMaticConfig.backendUrl);
   }
 
   if (request->hasParam("ntp", true)) {
-    AsyncWebParameter* p = request->getParam("ntp", true);
+    const AsyncWebParameter* p = request->getParam("ntp", true);
     p->value().toCharArray(NetConfig.ntp, VARIABLESIZE, 0);
     DPRINT(F("  - ntp: ")); DPRINTLN(NetConfig.ntp);
   }
 
   if (request->hasParam("hostname", true)) {
-    AsyncWebParameter* p = request->getParam("hostname", true);
-    p->value().toCharArray(NetConfig.hostname, VARIABLESIZE, 0);
+    const AsyncWebParameter* p = request->getParam("hostname", true);
+    if (p->value().length() > 0) p->value().toCharArray(NetConfig.hostname, 32, 0); // max. 31 chars
     DPRINT(F("  - hostname: ")); DPRINTLN(NetConfig.hostname);
   }
 
   if (request->hasParam("ip", true)) {
-    AsyncWebParameter* p = request->getParam("ip", true);
+    const AsyncWebParameter* p = request->getParam("ip", true);
     p->value().toCharArray(NetConfig.ip, IPSIZE, 0);
     DPRINT(F("  - ip: ")); DPRINTLN(NetConfig.ip);
   }
 
   if (request->hasParam("netmask", true)) {
-    AsyncWebParameter* p = request->getParam("netmask", true);
+    const AsyncWebParameter* p = request->getParam("netmask", true);
     p->value().toCharArray(NetConfig.netmask, IPSIZE, 0);
     DPRINT(F("  - netmask: ")); DPRINTLN(NetConfig.netmask);
   }
 
   if (request->hasParam("gw", true)) {
-    AsyncWebParameter* p = request->getParam("gw", true);
+    const AsyncWebParameter* p = request->getParam("gw", true);
     p->value().toCharArray(NetConfig.gw, IPSIZE, 0);
     DPRINT(F("  - gw: ")); DPRINTLN(NetConfig.gw);
   }
 
   if (request->hasParam("rssi_hbw", true)) {
-    AsyncWebParameter* p = request->getParam("rssi_hbw", true);
+    const AsyncWebParameter* p = request->getParam("rssi_hbw", true);
     uint8_t val = atoi(p->value().c_str());
     if (val > 0 && val <  64) {
       RSSIConfig.histogramBarWidth = val;
@@ -167,7 +167,7 @@ void setConfig(AsyncWebServerRequest *request) {
 
   if (request->hasParam("rssi_alarmthreshold", true)) {
     if (HomeMaticConfig.backendType == BT_CCU) {
-      AsyncWebParameter* p = request->getParam("rssi_alarmthreshold", true);
+      const AsyncWebParameter* p = request->getParam("rssi_alarmthreshold", true);
       int8_t val = atoi(p->value().c_str());
       RSSIConfig.alarmThreshold = val;
       DPRINT(F("  - rssi_altrshld: ")); DPRINTLN(RSSIConfig.alarmThreshold);
@@ -176,7 +176,7 @@ void setConfig(AsyncWebServerRequest *request) {
 
   if (request->hasParam("rssi_alarmcount", true)) {
     if (HomeMaticConfig.backendType == BT_CCU) {
-      AsyncWebParameter* p = request->getParam("rssi_alarmcount", true);
+      const AsyncWebParameter* p = request->getParam("rssi_alarmcount", true);
       uint8_t val = atoi(p->value().c_str());
       RSSIConfig.alarmCount = val;
       DPRINT(F("  - rssi_alcnt: ")); DPRINTLN(RSSIConfig.alarmCount);
@@ -258,12 +258,16 @@ void getConfig (AsyncWebServerRequest *request) {
   json += "\"version_upper\":" + String(VERSION_UPPER);
   json += ",";
   json += "\"version_lower\":" + String(VERSION_LOWER);
-  // Grund des letzten Neustarts; nach einem Absturz Ursache, Task und Backtrace (siehe esp_panic_handler-Wrapper)
+  // Grund des letzten Neustarts; nach einem Absturz Ursache, Task und Backtrace (siehe recordPanic)
   json += ",\"resetreason\":" + String((int)esp_reset_reason());
   json += ",\"uptime_s\":" + String(millis() / 1000);
-  json += ",\"freeheap\":" + String(ESP.getFreeHeap());
-  json += ",\"minfreeheap\":" + String(ESP.getMinFreeHeap());
-  json += ",\"maxallocheap\":" + String(ESP.getMaxAllocHeap());
+  #if defined(USE_DISPLAY) && defined(USE_TOUCH)
+  json += ",\"touch\":[" + String(touchX) + "," + String(touchY) + "]";
+  #endif
+  // only memory usable for data: the ESP.get...Heap() functions also count free IRAM
+  json += ",\"freeheap\":" + String(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  json += ",\"minfreeheap\":" + String(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  json += ",\"maxallocheap\":" + String(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
   if (panicPrevValid) {
     json += ",\"panic_reason\":\"" + String(panicPrevReason) + "\"";
     json += ",\"panic_task\":\"" + String(panicPrevTask) + "\"";
@@ -284,71 +288,97 @@ void getConfig (AsyncWebServerRequest *request) {
 
 void getAskSinAnalyzerDevListJSON (AsyncWebServerRequest *request) {
   DPRINTLN(F("::: Web.h /getAskSinAnalyzerDevListJSON"));
-  String js = fetchAskSinAnalyzerDevList();
-  if (js != "null") {
+  auto js = std::make_shared<String>(fetchAskSinAnalyzerDevList());
+  if (js->length() > 0 && *js != "null" && *js != "ERROR") {
     String charset = (HomeMaticConfig.backendType == BT_CCU) ? "iso-8859-1" : "utf-8";
-    AsyncResponseStream *response = request->beginResponseStream("application/json;charset=" + charset);
-    createJSONDevList(js);  //refresh local DevList
-    response->print(js);    //send DevList to Web
-    request->send(response);
+    createJSONDevList(*js);  //refresh local DevList
+    //send DevList to Web without another copy
+    request->send(request->beginResponse("application/json;charset=" + charset, js->length(), [js](uint8_t *buffer, size_t maxLen, size_t index) -> size_t {
+      size_t n = std::min(maxLen, js->length() - index);
+      memcpy(buffer, js->c_str() + index, n);
+      return n;
+    }));
   } else {
-    DPRINTLN(F("-> E: js == null"));
+    DPRINTLN(F("-> E: no DevList"));
     request->send(422, "text/plain", "Fehler beim Abruf der SV");
   }
 }
 
+// Sends open + entries + close in pieces. As a whole these answers do not fit into the RAM reliably.
+// nextEntry fills in the next entry and returns false if there is none left.
+void sendList(AsyncWebServerRequest * request, const char *contentType, const char *open, const char *separator, const char *close,
+              std::function<bool(String &entry)> nextEntry) {
+  String pending = open;
+  size_t sent = 0; // bytes of pending
+  bool first = true;
+  bool finished = false;
+  request->send(request->beginChunkedResponse(contentType, [=](uint8_t *buffer, size_t maxLen, size_t) mutable -> size_t {
+    size_t len = 0;
+    while (len < maxLen) {
+      if (sent == pending.length()) {
+        if (finished) break;
+        sent = 0;
+        String entry;
+        if (nextEntry(entry)) {
+          pending = first ? "" : separator;
+          pending += entry;
+          first = false;
+        } else {
+          pending = close;
+          finished = true;
+        }
+        continue;
+      }
+      size_t n = std::min(maxLen - len, pending.length() - sent);
+      memcpy(buffer + len, pending.c_str() + sent, n);
+      len += n;
+      sent += n;
+    }
+    return len;
+  }));
+}
+
+// Walks through a table from the newest to the oldest entry, also if entries are added meanwhile.
+template <class TABLE, class ACCEPT, class FORMAT>
+std::function<bool(String &)> tableEntries(TABLE &table, ACCEPT accept, FORMAT format) {
+  uint32_t start = table.total();
+  int next = 0;
+  return [=, &table](String &out) mutable -> bool {
+    while (true) {
+      int index = next + (int)(table.total() - start);
+      if (index >= table.count()) return false;
+      next++;
+      auto entry = table[index];
+      if (!accept(entry)) continue;
+      out = format(entry);
+      return true;
+    }
+  };
+}
+
 void getRSSILog(AsyncWebServerRequest * request) {
-  AsyncResponseStream *response = request->beginResponseStream("application/json");
-  response->print("[");
-
-  for (uint8_t l = 0; l < _min(RSSILogTable.count(), MAX_RSSILOG_ENTRIES); l++) {
-    String json = "";
-    if (l > 0) json += ",";
-    json += createJSONFromRSSILogTableEntry(RSSILogTable[l]);
-    response->print(json);
-  }
-
-  response->print("]");
-  request->send(response);
+  sendList(request, "application/json", "[", ",", "]",
+    tableEntries(RSSILogTable, [](const _RSSILogTable &) { return true; }, createJSONFromRSSILogTableEntry));
 }
 
 void getDcLog(AsyncWebServerRequest * request) {
-  AsyncResponseStream *response = request->beginResponseStream("application/json");
   uint32_t device = 0xffffffff;
-  if (request->hasParam("device")) {
-    //AsyncWebParameter* p = request->getParam("device", true);
-    AsyncWebParameter* p = request->getParam("device");
-    device = hexToDec(p->value());
-  }
-  response->print("[");
-  bool firstline = true;
-  for (uint8_t l = 0; l < _min(DcTable.count(), MAX_DC_ENTRIES); l++) {
-    if((device != 0xffffffff) && (DcTable[l].from != device)) continue;
-    String json = "";
-    if (firstline) {
-      firstline = false;
-    } else {
-      json += ",";
-    }
-    json += createJSONFromDcTableEntry(DcTable[l]);
-    response->print(json);
-  }
-
-  response->print("]");
-  request->send(response);
+  if (request->hasParam("device")) device = hexToDec(request->getParam("device")->value());
+  sendList(request, "application/json", "[", ",", "]",
+    tableEntries(DcTable, [device](const _DcTable &e) { return device == 0xffffffff || e.from == device; }, createJSONFromDcTableEntry));
 }
 
 void getDc(AsyncWebServerRequest * request) {
   AsyncResponseStream *response = request->beginResponseStream("application/json");
   uint32_t device = 0xffffffff;
   if (request->hasParam("device")) {
-    //AsyncWebParameter* p = request->getParam("device", true);
-    AsyncWebParameter* p = request->getParam("device");
+    //const AsyncWebParameter* p = request->getParam("device", true);
+    const AsyncWebParameter* p = request->getParam("device");
     device = hexToDec(p->value());
   }
   response->print("[");
   int dcct = 0;
-  for (uint8_t l = 0; l < _min(DcTable.count(), MAX_DC_ENTRIES); l++) {
+  for (int l = 0; l < _min(DcTable.count(), MAX_DC_ENTRIES); l++) {
     if((device != 0xffffffff) && (DcTable[l].from != device)) continue;
     dcct += DcTable[l].len;
   }
@@ -363,7 +393,7 @@ void getDcDevices(AsyncWebServerRequest * request) {
   response->print("[");
   bool first_line = true;
   if (request->hasParam("device")) {
-    AsyncWebParameter* p = request->getParam("device");
+    const AsyncWebParameter* p = request->getParam("device");
     uint32_t dev = hexToDec(p->value());
     std::map<uint32_t,uint32_t> dcct;
     std::map<uint32_t,uint32_t> pkt;
@@ -434,6 +464,8 @@ void getLogByLogNumber (AsyncWebServerRequest * request) {
   int32_t lognum = 0;
   if (request->hasParam("lognum")) lognum = request->getParam("lognum")->value().toInt();
 
+  auto newer = [lognum](const _LogTable &e) { return (int32_t)e.lognumber > lognum; };
+
   if (formatIsCSV) {
     if (lognum == -1) {
       AsyncWebServerResponse *response;
@@ -468,29 +500,11 @@ void getLogByLogNumber (AsyncWebServerRequest * request) {
       request->send(response);
 
     } else {
-      AsyncResponseStream *response = request->beginResponseStream("text/comma-separated-values");
-      for (uint16_t l = 0; l < LogTable.count(); l++) {
-        if ((int32_t)LogTable[l].lognumber > lognum && l < MAX_LOG_ENTRIES) {
-          response->println(createCSVFromLogTableEntry(LogTable[l], false));
-        }
-        if (l == MAX_LOG_ENTRIES) break;
-      }
-      request->send(response);
+      sendList(request, "text/comma-separated-values", "", "", "",
+        tableEntries(LogTable, newer, [](const _LogTable &e) { return createCSVFromLogTableEntry(e, false) + "\r\n"; }));
     }
   } else {
-    AsyncResponseStream *response = request->beginResponseStream("application/json");
-    response->print("[");
-    for (uint16_t l = 0; l < LogTable.count(); l++) {
-      if ((int32_t)LogTable[l].lognumber > lognum && l < MAX_LOG_ENTRIES) {
-        String json = "";
-        if (l > 0) json += ",";
-        json += createJSONFromLogTableEntry(LogTable[l]);
-        response->print(json);
-      }
-      if (l == MAX_LOG_ENTRIES) break;
-    }
-    response->print("]");
-    request->send(response);
+    sendList(request, "application/json", "[", ",", "]", tableEntries(LogTable, newer, createJSONFromLogTableEntry));
   }
 }
 
@@ -522,12 +536,15 @@ void checkUpdate(String url) {
     DPRINTLN(F("Check for Updates..."));
 
     digitalWrite(AP_MODE_LED_PIN, HIGH);
-    ESPhttpUpdate.rebootOnUpdate(false);
-    t_httpUpdate_return ret = ESPhttpUpdate.update(url);
+    httpUpdate.rebootOnUpdate(false);
+    WiFiClient client;
+    WiFiClientSecure secureClient;
+    secureClient.setInsecure();
+    t_httpUpdate_return ret = httpUpdate.update(url.startsWith("https:") ? (NetworkClient&)secureClient : client, url);
 
     switch (ret) {
       case HTTP_UPDATE_FAILED:
-        DPRINT(F("HTTP_UPDATE_FAILED Error")); DDEC(ESPhttpUpdate.getLastError()); DPRINT(F(":")); DPRINTLN(ESPhttpUpdate.getLastErrorString());
+        DPRINT(F("HTTP_UPDATE_FAILED Error")); DDEC(httpUpdate.getLastError()); DPRINT(F(":")); DPRINTLN(httpUpdate.getLastErrorString());
         DPRINTLN(F(""));
         break;
 
@@ -546,7 +563,7 @@ void checkUpdate(String url) {
   }
 }
 
-void httpUpdate(AsyncWebServerRequest * request) {
+void handleHttpUpdate(AsyncWebServerRequest * request) {
   String url = "";
   if (request->hasParam("url")) url = request->getParam("url")->value();
 
@@ -619,13 +636,13 @@ void initWebServer() {
   });
 
   webServer.on("/httpupdate", HTTP_GET, [](AsyncWebServerRequest * request) {
-    httpUpdate(request);
+    handleHttpUpdate(request);
   });
 
   webServer.on("/deletecsv", HTTP_POST, [](AsyncWebServerRequest * request) {
     bool backup = false;
     if (request->hasParam("backup")) {
-      AsyncWebParameter* p = request->getParam("backup");
+      const AsyncWebParameter* p = request->getParam("backup");
       backup = (p->value() == "1");
     }
     deleteCSV(CSV_FILENAME().c_str(), backup);

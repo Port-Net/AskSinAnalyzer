@@ -2,201 +2,166 @@
 // AskSinAnalyzer
 // 2019-06-01 jp112sdl Creative Commons - http://creativecommons.org/licenses/by-nc-sa/3.0/de/
 //- -----------------------------------------------------------------------------------------------------------------------
+// WiFi via the WifiSetup library (https://github.com/Port-Net/WifiSetup).
+//
+// WifiSetup serves its setup portal on port 80, like our own web server. Therefore the portal may only open while our
+// services are not running: after a restart. If the WiFi is lost at runtime, we restart before WifiSetup opens it.
 
 #ifndef WIFIFUNCTIONS_H_
 #define WIFIFUNCTIONS_H_
 
-unsigned long lastReconnectMillis = 0;
-
-Preferences wifiPreferences;
-
-//flag for saving data
-bool shouldSaveConfig = false;
-
-//callback notifying us of the need to save config
-void saveConfigCallback () {
-  DPRINTLN("Should save config");
-  shouldSaveConfig = true;
-}
-void printWifiStatus() {
-  DPRINT(" - SSID: ");
-  DPRINTLN(WiFi.SSID());
-  IPAddress IP = WiFi.localIP();
-  DPRINT(" - IP Address: ");
-  DPRINTLN(IP);
-  long rssi = WiFi.RSSI();
-  DPRINT(" - RSSI: ");
-  DPRINT(rssi);
-  DPRINTLN(" dBm");
-  DPRINT(" - Hostname: ");
-  DPRINTLN(WiFi.getHostname());
-}
+#include <wifi_setup.h>
+#include <bootloader_random.h>
+#include <esp_random.h>
 
 // Restart the ESP32 if WiFi stays down this long (WiFi.reconnect() can hang forever)
-#define WIFI_OFFLINE_RESTART_MS 300000UL
-unsigned long lastWifiOkMillis = 0;
+#define WIFI_OFFLINE_RESTART_MS   300000UL
+#define WIFI_RECONNECT_MS          15000UL
 
-void checkWifi() {
-  if (WiFi.status() == WL_CONNECTED) lastWifiOkMillis = millis();
-  if (isOnline && ( WiFi.status() != WL_CONNECTED || WiFi.SSID().length() < 2)) {
+#if WIFI_SETUP_STA_LOST_TIMEOUT <= WIFI_OFFLINE_RESTART_MS
+#error "WIFI_SETUP_STA_LOST_TIMEOUT must be longer than WIFI_OFFLINE_RESTART_MS, see platformio.ini"
+#endif
+
+#define WIFI_AP_PASSWORD "appw"
+
+bool servicesStarted = false;
+
+void startServices();
+
+void printWifiStatus() {
+  DPRINT(" - SSID: ");       DPRINTLN(WiFi.SSID());
+  DPRINT(" - IP Address: "); DPRINTLN(WiFi.localIP());
+  DPRINT(" - RSSI: ");       DPRINT(WiFi.RSSI()); DPRINTLN(" dBm");
+  DPRINT(" - Hostname: ");   DPRINTLN(WiFi.getHostname());
+}
+
+// Random password for the setup AP, only created if none is stored yet. Shown on the display and on the serial port.
+String newApPassword() {
+  Preferences prefs;
+  prefs.begin("wifisetup", false);
+  bool stored = prefs.getString(WIFI_AP_PASSWORD, "").length() >= 8;
+  prefs.end();
+  if (stored) return "";
+
+  static const char chars[] = "abcdefghjkmnpqrstuvwxyz23456789"; // without i, l, o, 0, 1
+  String password;
+  bootloader_random_enable();   // the radio is still off, without this esp_random() is not random
+  while (password.length() < 12) password += chars[esp_random() % (sizeof(chars) - 1)];
+  bootloader_random_disable();
+  return password;
+}
+
+// Static IP from the web UI. It belongs to one WiFi: after a change of the WiFi we go back to DHCP, otherwise the
+// device could not be reached in the new network.
+void configureIp(const String& ssid) {
+  Preferences prefs;
+  prefs.begin(CONFIG, false);
+  String lastSsid = prefs.getString(CONFIG_LAST_SSID, "");
+  if (lastSsid != ssid) prefs.putString(CONFIG_LAST_SSID, ssid);
+  prefs.end();
+
+  IPAddress ip, gw, netmask;
+  if (!ip.fromString(NetConfig.ip) || ip == IPAddress(0, 0, 0, 0)) return;
+  if (lastSsid != "" && lastSsid != ssid) {
+    DPRINTLN(F(" - WiFi changed, static IP is dropped, using DHCP"));
+    strcpy(NetConfig.ip, "0.0.0.0");
+    strcpy(NetConfig.netmask, "0.0.0.0");
+    strcpy(NetConfig.gw, "0.0.0.0");
+    saveSystemConfig();
+    return;
+  }
+  if (gw.fromString(NetConfig.gw) && netmask.fromString(NetConfig.netmask)) {
+    WiFi.config(ip, gw, netmask, gw);
+  }
+}
+
+// Returns true if the WiFi is connected, false if the setup portal is open.
+bool doWifiConnect() {
+  DPRINTLN(F("- INIT WIFI CONNECT."));
+
+  // Credentials of firmware <= 3.8 (WiFiManager). Only used as long as WifiSetup has not stored its own. They are not
+  // deleted, so the old firmware can still be flashed back.
+  Preferences oldPreferences;
+  oldPreferences.begin("wifi", false);
+  String oldSsid = oldPreferences.getString("ssid", "");
+  String oldPassword = oldPreferences.getString("password", "");
+  oldPreferences.end();
+  if (oldSsid == "none") oldSsid = "";
+
+  wifiSetup.addParam(WIFI_AP_PASSWORD, "Passwort des Einrichtungs-WLANs (min. 8 Zeichen)", newApPassword().c_str(), 63,
+                     WifiSetupParamType::PASSWORD);
+  const WifiConfig& cfg = wifiSetup.loadConfig({oldSsid, oldPassword, NetConfig.hostname});
+  wifiSetup.setApPassword(wifiSetup.param(WIFI_AP_PASSWORD).c_str());
+  strlcpy(NetConfig.hostname, cfg.hostname.c_str(), sizeof(NetConfig.hostname));
+
+#ifdef USE_DISPLAY
+  drawStatusCircle(ILI9341_YELLOW);
+#endif
+  WiFi.persistent(false);
+  WiFi.setHostname(NetConfig.hostname);
+  configureIp(cfg.ssid);
+  wifiSetup.start();
+  WiFi.setSleep(false);
+  if (startWifiManager) wifiSetup.forcePortal();
+
+  while (WiFi.status() != WL_CONNECTED && !wifiSetup.portalActive()) {
+    wifiSetup.loop();
+    delay(10);
+  }
+  wifiSetup.loop();
+  if (wifiSetup.portalActive()) return false;
+  printWifiStatus();
+  return true;
+}
+
+// Call from loop()
+void handleWifi() {
+  static bool portalWasActive = false;
+  static bool portalWasUsed = false;
+  static unsigned long lastWifiOkMillis = 0;
+  static unsigned long lastReconnectMillis = 0;
+
+  wifiSetup.loop();
+
+  bool portalActive = wifiSetup.portalActive();
+  if (portalActive != portalWasActive) {
+    portalWasActive = portalActive;
+    digitalWrite(AP_MODE_LED_PIN, portalActive ? HIGH : LOW);
+    if (portalActive) {
+      DPRINT(F("- Setup AP: ")); DPRINT(NetConfig.hostname); DPRINT(F("-Setup, Password: ")); DPRINTLN(wifiSetup.param(WIFI_AP_PASSWORD));
+    }
+#ifdef USE_DISPLAY
+    currentScreen = portalActive ? AP_SCREEN : TELEGRAM_LIST;
+    screenChanged = true;
+#endif
+  }
+  if (portalActive) {
+    portalWasUsed |= WiFi.softAPgetStationNum() > 0;
+    return;
+  }
+  if (portalWasUsed) {
+    // closed connections of the portal still block port 80 for our web server
+    DPRINTLN(F("Setup portal closed. Restarting."));
+    ESP.restart();
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    lastWifiOkMillis = millis();
+    if (!servicesStarted) {
+      printWifiStatus();
+      startServices();
+    }
+  } else if (servicesStarted) {
     if (millis() - lastWifiOkMillis > WIFI_OFFLINE_RESTART_MS) {
-      DPRINTLN("Wifi down for too long. Restarting.");
+      DPRINTLN(F("Wifi down for too long. Restarting."));
       ESP.restart();
     }
-    if (millis() - lastReconnectMillis > 10000) {
-      DPRINTLN("Wifi disconnected. Reconnect initiated.");
-      WiFi.disconnect();
-      WiFi.reconnect();
+    if (millis() - lastWifiOkMillis > WIFI_RECONNECT_MS && millis() - lastReconnectMillis > WIFI_RECONNECT_MS) {
+      DPRINTLN(F("Wifi disconnected. Reconnect initiated."));
+      wifiSetup.reconnect();
       lastReconnectMillis = millis();
     }
   }
-}
-
-bool doWifiConnect() {
-  DPRINTLN(F("- INIT WIFI CONNECT."));
-  wifiPreferences.begin("wifi", false);
-  String _ssid = wifiPreferences.getString("ssid", "none");      //NVS key ssid
-  String _psk = wifiPreferences.getString("password", "none");   //NVS key password
-  wifiPreferences.end();
-
-
-  //DPRINTLN("ssid; " + _ssid);
-  //DPRINTLN(" psk; " + _psk);
-
-
-  String _pskMask = "";
-  for (uint8_t i = 0; i < _psk.length(); i++) {
-    _pskMask += "*";
-  }
-  const char* ipStr = NetConfig.ip; byte ipBytes[4]; parseBytes(ipStr, '.', ipBytes, 4, 10);
-  const char* netmaskStr = NetConfig.netmask; byte netmaskBytes[4]; parseBytes(netmaskStr, '.', netmaskBytes, 4, 10);
-  const char* gwStr = NetConfig.gw; byte gwBytes[4]; parseBytes(gwStr, '.', gwBytes, 4, 10);
-
-  if (!startWifiManager && _ssid != "" && _psk != "" ) {
-    digitalWrite(AP_MODE_LED_PIN, LOW);
-    if (String(NetConfig.ip) != "0.0.0.0") {
-      WiFi.config(IPAddress(ipBytes[0], ipBytes[1], ipBytes[2], ipBytes[3]), IPAddress(gwBytes[0], gwBytes[1], gwBytes[2], gwBytes[3]), IPAddress(netmaskBytes[0], netmaskBytes[1], netmaskBytes[2], netmaskBytes[3]), IPAddress(gwBytes[0], gwBytes[1], gwBytes[2], gwBytes[3]));
-    }
-#ifdef USE_DISPLAY
-    drawStatusCircle(ILI9341_YELLOW);
-#endif
-    WiFi.setHostname(NetConfig.hostname);     // <- better here?
-    WiFi.begin(_ssid.c_str(), _psk.c_str());
-    WiFi.setSleep(false);
-    WiFi.setHostname(NetConfig.hostname);     // <- or here ?
-    uint8_t connect_count = 0;
-    DPRINT(F(" - Connecting to WiFi"));
-    while (WiFi.status() != WL_CONNECTED) {
-      delay(500);
-      DPRINT(".");
-      connect_count++;
-      if (connect_count > 60) {
-        DPRINTLN("");
-        return false;
-      }
-    }
-    connect_count = 0;
-    DPRINTLN(F("\n - Connected to the WiFi network"));
-    printWifiStatus();
-    return true;
-  } else {
-    digitalWrite(AP_MODE_LED_PIN, HIGH);
-#ifdef USE_DISPLAY
-    showAPModeDisplay();
-#endif
-    WiFiManager wifiManager;
-    WiFiManagerParameter custom_ip("custom_ip", "IP-Adresse", (String(NetConfig.ip) != "0.0.0.0") ? NetConfig.ip : "", IPSIZE, 0, "pattern='((^|\\.)((25[0-5])|(2[0-4]\\d)|(1\\d\\d)|([1-9]?\\d))){4}$'");
-    WiFiManagerParameter custom_netmask("custom_netmask", "Netzmaske", (String(NetConfig.netmask) != "0.0.0.0") ? NetConfig.netmask : "", IPSIZE, 0, "pattern='((^|\\.)((25[0-5])|(2[0-4]\\d)|(1\\d\\d)|([1-9]?\\d))){4}$'");
-    WiFiManagerParameter custom_gw("custom_gw", "Gateway",  (String(NetConfig.gw) != "0.0.0.0") ? NetConfig.gw : "", IPSIZE, 0, "pattern='((^|\\.)((25[0-5])|(2[0-4]\\d)|(1\\d\\d)|([1-9]?\\d))){4}$'");
-    WiFiManagerParameter custom_hostname("custom_hostname", "Hostname (leave blank to reset to default)", NetConfig.hostname, VARIABLESIZE, 0, "pattern='[A-Za-z0-9_ -.]+'");
-    WiFiManagerParameter custom_ntp("custom_ntp", "NTP-Server (leave blank to reset to default)", NetConfig.ntp, VARIABLESIZE, 0, "pattern='[A-Za-z0-9_ -.]+'");
-    WiFiManagerParameter custom_ccuip("ccu", "CCU IP", HomeMaticConfig.ccuIP, IPSIZE, 0, "pattern='((^|\\.)((25[0-5])|(2[0-4]\\d)|(1\\d\\d)|([1-9]?\\d))){4}$'");
-    WiFiManagerParameter custom_ccuusehttps("ccuusehttps", "HTTPS verwenden: ", (HomeMaticConfig.CCUuseHTTPS) ? "1" : "0", 8, 1);
-    WiFiManagerParameter custom_backendurl("backendurl", "Backend URL", HomeMaticConfig.backendUrl, VARIABLESIZE, 0, "");
-
-    String backend = "";
-    switch (HomeMaticConfig.backendType) {
-      case BT_CCU:
-        backend = F("<option selected value='0'>CCU</option><option value='1'>Other</option>");
-        break;
-      case BT_OTHER:
-        backend = F("<option value='0'>CCU</option><option selected value='1'>Other</option>");
-        break;
-      default:
-        backend = F("<option value='0'>CCU</option><option value='1'>Other</option>");
-        break;
-    }
-    WiFiManagerParameter custom_backendtype("backendtype", "Backend", "", 8, 2, backend.c_str());
-
-    wifiManager.setSaveConfigCallback(saveConfigCallback);
-
-    //set static ip
-    //wifiManager.setSTAStaticIPConfig(IPAddress(10, 0, 1, 99), IPAddress(10, 0, 1, 1), IPAddress(255, 255, 255, 0));
-    WiFi.mode(WIFI_STA);
-
-    wifiManager.addParameter(&custom_backendtype);
-    wifiManager.addParameter(&custom_ccuip);
-    wifiManager.addParameter(&custom_ccuusehttps);
-    wifiManager.addParameter(&custom_backendurl);
-    wifiManager.addParameter(&custom_ip);
-    wifiManager.addParameter(&custom_netmask);
-    wifiManager.addParameter(&custom_gw);
-    wifiManager.addParameter(&custom_hostname);
-    wifiManager.addParameter(&custom_ntp);
-
-    if (!wifiManager.startConfigPortal("AskSinAnalyzer-AP")) {
-      DPRINTLN("failed to connect and hit timeout");
-      delay(3000);
-      ESP.restart();
-      delay(5000);
-    }
-
-    DPRINTLN("Wifi Connected");
-
-    if (shouldSaveConfig) {
-      wifiPreferences.begin("wifi", false); // Note: Namespace name is limited to 15 chars
-      DPRINTLN("Writing new ssid");
-      wifiPreferences.putString("ssid", WiFi.SSID());
-
-      DPRINTLN("Writing new pass");
-      wifiPreferences.putString("password", WiFi.psk());
-      delay(300);
-      wifiPreferences.end();
-
-      if (String(custom_ip.getValue()).length() > 5) {
-        DPRINTLN("Custom static IP Address is set!");
-        strcpy(NetConfig.ip, custom_ip.getValue());
-        strcpy(NetConfig.netmask, custom_netmask.getValue());
-        strcpy(NetConfig.gw, custom_gw.getValue());
-
-      } else {
-        strcpy(NetConfig.ip,      "0.0.0.0");
-        strcpy(NetConfig.netmask, "0.0.0.0");
-        strcpy(NetConfig.gw,      "0.0.0.0");
-      }
-
-      if (String(custom_ntp.getValue()).length() > 1 && strcmp(custom_ntp.getValue(), "null") != 0) {
-        strcpy(NetConfig.ntp, custom_ntp.getValue());
-      } else {
-        strcpy(NetConfig.ntp, DEFAULT_NTP_SERVER);
-      }
-
-      if (String(custom_hostname.getValue()).length() > 1 && strcmp(custom_hostname.getValue(), "null") != 0) {
-        strcpy(NetConfig.hostname, custom_hostname.getValue());
-      } else {
-        strcpy(NetConfig.hostname, DEFAULT_HOSTNAME);
-      }
-
-      strcpy(HomeMaticConfig.ccuIP, custom_ccuip.getValue());
-      strcpy(HomeMaticConfig.backendUrl, custom_backendurl.getValue());
-      HomeMaticConfig.backendType = (atoi(custom_backendtype.getValue()));
-      HomeMaticConfig.CCUuseHTTPS = (atoi(custom_ccuusehttps.getValue()) == 1);
-      
-      saveSystemConfig();
-      digitalWrite(AP_MODE_LED_PIN, LOW);
-    }
-  }
-  return true;
 }
 
 #endif

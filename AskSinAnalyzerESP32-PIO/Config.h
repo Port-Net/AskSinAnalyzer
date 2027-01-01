@@ -19,6 +19,7 @@
 #define CONFIG_RSSI_HISTOGRAMBARWIDTH "rssi_hbw"
 #define CONFIG_RSSI_ALARMTHRESHOLD    "rssi_altrshld"
 #define CONFIG_RSSI_ALARMCOUNT        "rssi_alcnt"
+#define CONFIG_LAST_SSID              "last_ssid"
 #define CONFIG_DISPLAY_DETAILS        "disp_details"
 #define CONFIG_DISPLAY_LINES          "disp_lines"
 
@@ -46,14 +47,14 @@ bool loadSystemConfig() {
   configPreferences.begin(CONFIG, false);
   String hostname = configPreferences.getString(CONFIG_HOSTNAME, "");
   if (hostname == "") {
-    DPRINTLN(F("Hostname is empty. Maybe a fresh ESP32 installation? Start config mode..."));
+    DPRINTLN(F("Hostname is empty. Maybe a fresh ESP32 installation?"));
     configPreferences.end();
     return false;
   }
 
   hostname.toCharArray(NetConfig.hostname, VARIABLESIZE, 0);
   configPreferences.getString(CONFIG_NTP, DEFAULT_NTP_SERVER).toCharArray(NetConfig.ntp, VARIABLESIZE, 0);
-  configPreferences.getString(CONFIG_CCUIP, "").toCharArray(HomeMaticConfig.ccuIP, IPSIZE, 0);
+  configPreferences.getString(CONFIG_CCUIP, "").toCharArray(HomeMaticConfig.ccuIP, CCUSIZE, 0);
   HomeMaticConfig.backendType = configPreferences.getUChar(CONFIG_BACKEND, BT_CCU);
   HomeMaticConfig.CCUuseHTTPS = configPreferences.getBool(CONFIG_BACKEND_HTTPS, false);
   configPreferences.getString(CONFIG_BACKEND_URL, "").toCharArray(HomeMaticConfig.backendUrl, VARIABLESIZE, 0);
@@ -92,6 +93,11 @@ bool saveSystemConfig() {
   configPreferences.putBool(CONFIG_DISPLAY_DETAILS, DisplayConfig.showDisplayDetails);
   configPreferences.putBool(CONFIG_DISPLAY_LINES, DisplayConfig.showDisplayLines);
   delay(300);
+  configPreferences.end();
+
+  // The hostname belongs to WifiSetup, which has no setter for it
+  configPreferences.begin("wifisetup", false);
+  if (configPreferences.isKey("ssid")) configPreferences.putString("host", NetConfig.hostname);
   configPreferences.end();
   return true;
 }
